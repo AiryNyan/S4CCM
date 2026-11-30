@@ -17,6 +17,8 @@ QPixmap itemPixmap(const Item& item, int size);
 void forgetIcon(const QString& path);
 void reveal(const QString& path);
 bool confirm(QWidget* parent, const QString& title, const QString& text);
+// 게임(TS4_x64.exe / TS4_DX9_x64.exe)이 켜져 있으면 안내를 띄우고 false. CC 파일을 옮기거나 지우기 전에 부른다.
+bool gameClosedOrWarn(QWidget* parent, const QString& title);
 QString resolveTheme(const QString& theme);
 void applyTheme(const QString& theme);
 void repolish(QWidget* w);                    // w.style().polish(w)
@@ -35,7 +37,7 @@ using LoadProgress = std::function<void(int, int, const QString&, const QString&
 bool isBusy();
 // 창 위에 진행 표시를 띄우고 fn 을 다른 스레드에서 실행한다. fn 이 던진 CoreError 는 그대로 다시 던진다.
 // 로딩 창 두 번째 줄에 돌아가며 보여 줄 멘트 묶음. None 이면 단계 이름을 보여 준다.
-enum class Quips { None, Common, Tray, Organize, Import, Bisect, Update };
+enum class Quips { None, Common, Tray, Organize, Import, Bisect, Update, Unused };
 QStringList quipsFor(Quips set);   // 공통 + 묶음 멘트 (quips.cpp)
 // showCount 가 false 면 "3 / 80" 같은 개수 칸을 숨긴다 (다운로드처럼 개수가 의미 없을 때).
 QJsonValue runWithLoading(QWidget* parent, const QString& title, const std::function<QJsonValue(const LoadProgress&)>& fn,

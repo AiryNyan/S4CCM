@@ -19,7 +19,7 @@ use s4ccm_core::importer::{self, ImportPlan};
 use s4ccm_core::library::{truthy, Library, MovePlan, Progress, UserImage};
 use s4ccm_core::resourcecfg::{self as rc, ResourceCfg, Rule};
 use s4ccm_core::tray::{self, TrayEntry};
-use s4ccm_core::{categories as cats, duplicates, launcher, paths, pyos, relocate, update};
+use s4ccm_core::{categories as cats, duplicates, launcher, paths, pyos, relocate, unused, update};
 use s4ccm_core::{Error, Result};
 
 pub type ProgressCb = Option<unsafe extern "C" fn(*mut c_void, u64, u64, *const c_char)>;
@@ -315,7 +315,22 @@ fn init() -> Result<Value> {
     }))
 }
 
+/// 게임이 켜져 있으면 막는 파일 작업 (CC 를 옮기거나 지움).
+fn moves_files(method: &str, a: &Value) -> bool {
+    match method {
+        "lib.set_status" | "lib.trash" | "lib.apply_moves" | "lib.undo_organize" | "import.execute" | "bisect.start"
+        | "bisect.report" | "bisect.end" | "relocate.run" | "relocate.restore" => true,
+        "lib.set_category" => a.get("move").and_then(|v| v.as_bool()).unwrap_or(true),
+        _ => false,
+    }
+}
+
 fn dispatch(method: &str, a: &Value, mut progress: Progress) -> Result<Value> {
+    if moves_files(method, a) {
+        if let Some(exe) = launcher::running_game() {
+            return Err(Error::msg(launcher::game_running_message(&exe)));
+        }
+    }
     match method {
         "init" => return init(),
         "app_dir" => return Ok(json!(app_dir())),
@@ -361,6 +376,7 @@ fn dispatch(method: &str, a: &Value, mut progress: Progress) -> Result<Value> {
         }
         "rc.set_option" => return Ok(json!(rc::set_option(&s(a, "sims"), &s(a, "key"), &s(a, "value"))?)),
         "launcher.running" => return Ok(json!(launcher::game_running())),
+        "launcher.running_game" => return Ok(json!(launcher::running_game())),
         // ---- 자동 업데이트 (GitHub 릴리스)
         "update.check" => {
             // 새 버전이 없으면 null. 있으면 릴리스 정보와 이 설치 방식에 맞는 파일.
@@ -575,6 +591,66 @@ fn dispatch(method: &str, a: &Value, mut progress: Progress) -> Result<Value> {
             Value::Null
         }
 
+        "unused.trays" => {
+            // 검사할 트레이를 고르는 창에 보여 줄 목록 (트레이 화면의 상태는 건드리지 않는다)
+            let entries = tray::load_tray(&pyos::join(&lib.sims_dir(), "Tray"));
+            let cache = thumbs_dir();
+            let n = entries.len();
+            let mut out = Vec::with_capacity(n);
+            for (idx, e) in entries.iter().enumerate() {
+                if let Some(p) = progress.as_mut() {
+                    p(idx, n, &e.name);
+                }
+                // 이미 만들어 둔 썸네일은 그대로 쓰고, 없는 것만 새로 만든다.
+                let thumb = tray::entry_thumb(e, &cache).ok().flatten();
+                out.push(json!({
+                    "key": e.key, "name": e.name, "kind_label": e.kind_label(), "thumb": thumb,
+                    "sims": e.sims.iter().map(|x| x.full_name()).collect::<Vec<_>>(),
+                }));
+            }
+            Value::Array(out)
+        }
+        "unused.saves" => {
+            // 검사할 세이브를 고르는 창에 보여 줄 목록 (최근 수정 순, 자동 백업 제외)
+            let files = s4ccm_core::saves::save_files(&pyos::join(&lib.sims_dir(), "saves"));
+            Value::Array(
+                files
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "key": pyos::basename(p),
+                            "mtime": pyos::getmtime(p).unwrap_or(0.0),
+                            "size": std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+                        })
+                    })
+                    .collect(),
+            )
+        }
+        "unused.scan" => {
+            let opts = unused::Options {
+                trays: a.get("trays").and_then(|v| v.as_bool()).unwrap_or(true),
+                saves: a.get("saves").and_then(|v| v.as_bool()).unwrap_or(true),
+                tray_keys: a.get("tray_keys").and_then(|v| v.as_array()).map(|v| {
+                    v.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()
+                }),
+                save_names: a.get("save_names").and_then(|v| v.as_array()).map(|v| {
+                    v.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()
+                }),
+            };
+            let rep = unused::scan(lib, &opts, progress)?;
+            let with = |it: &Item, key: &str, v: Value| {
+                let mut j = item_json(it);
+                j[key] = v;
+                j
+            };
+            json!({
+                "trays": rep.trays,
+                "saves": rep.saves,
+                "errors": rep.errors,
+                "used": rep.used.iter().map(|(it, src)| with(it, "sources", json!(src))).collect::<Vec<_>>(),
+                "unused": items_json(&rep.unused),
+            })
+        }
         "dupes.find" => Value::Array(
             duplicates::find_duplicates(lib, progress)?
                 .iter()

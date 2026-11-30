@@ -1,9 +1,5 @@
 #include "symlink_page.h"
 
-static bool gameRunning() {
-    return coreCall("launcher.running").toBool();
-}
-
 static QString gb(double bytes) {
     return QString::number(bytes / 1073741824.0, 'f', 1) + u" GB"_s;
 }
@@ -118,10 +114,8 @@ void SymlinkPage::startMove() {
         QMessageBox::information(this, u"Mods 폴더 옮기기"_s, u"먼저 [옮길 경로 선택…]으로 옮길 폴더를 고르세요."_s);
         return;
     }
-    if (gameRunning()) {
-        QMessageBox::warning(this, u"Mods 폴더 옮기기"_s, u"게임이 실행 중입니다. 게임을 끈 뒤 옮기세요."_s);
+    if (!gameClosedOrWarn(this, u"Mods 폴더 옮기기"_s))
         return;
-    }
     QJsonObject m;
     try {
         WaitCursor wait;
@@ -201,10 +195,8 @@ void SymlinkPage::restore() {
         if (v.toObject()["name"_L1].toString() == u"Mods"_s)
             target = v.toObject()["target"_L1].toString();
     const QString mods = libAbs(u"Mods"_s);
-    if (gameRunning()) {
-        QMessageBox::warning(this, u"원래 위치로 되돌리기"_s, u"게임이 실행 중입니다. 게임을 끈 뒤 되돌리세요."_s);
+    if (!gameClosedOrWarn(this, u"원래 위치로 되돌리기"_s))
         return;
-    }
     if (!confirm(this, u"원래 위치로 되돌리기"_s,
                  u"%1 에 있는 파일을 원래 위치(%2)로 옮기고 심볼릭 링크를 지웁니다.\n"
                  u"비활성/충돌 테스트 폴더도 함께 되돌립니다.\n\n계속할까요?"_s.arg(target, mods)))

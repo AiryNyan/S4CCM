@@ -5,9 +5,6 @@ use std::process::Command;
 use crate::error::Result;
 use crate::pyos;
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 pub fn launch(exe: &str, sims_dir: &str, clear_thumbcache: bool) -> Result<()> {
     if clear_thumbcache {
         let cache = pyos::join(sims_dir, "localthumbcache.package");
@@ -19,15 +16,63 @@ pub fn launch(exe: &str, sims_dir: &str, clear_thumbcache: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn game_running() -> bool {
-    let mut cmd = Command::new("tasklist");
-    cmd.args(["/FI", "IMAGENAME eq TS4*", "/NH"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+/// 심즈 4 실행 파일 이름 (DirectX 11 / DirectX 9).
+pub const GAME_EXES: [&str; 2] = ["TS4_x64.exe", "TS4_DX9_x64.exe"];
+
+/// 게임이 켜져 있으면 그 실행 파일 이름. 꺼져 있으면 None.
+/// 검증용: 환경 변수 S4CCM_TEST_GAME_RUNNING 에 이름을 넣으면 켜져 있다고 본다.
+pub fn running_game() -> Option<String> {
+    if let Ok(fake) = std::env::var("S4CCM_TEST_GAME_RUNNING") {
+        if !fake.is_empty() {
+            return Some(fake);
+        }
     }
-    let Ok(out) = cmd.output() else { return false };
-    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    text.lines().any(|line| line.trim().starts_with("ts4") && line.contains(".exe"))
+    running_process(&GAME_EXES)
+}
+
+pub fn game_running() -> bool {
+    running_game().is_some()
+}
+
+/// 게임이 켜져 있을 때 파일 작업을 막으며 보여 줄 문구.
+pub fn game_running_message(exe: &str) -> String {
+    format!(
+        "게임이 실행 중입니다 ({exe}).
+게임이 켜져 있는 동안에는 CC 파일을 옮기거나 지울 수 없습니다.
+게임을 완전히 끈 뒤 다시 시도해 주세요."
+    )
+}
+
+#[cfg(windows)]
+fn running_process(names: &[&str]) -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        let mut ok = Process32FirstW(snap, &mut entry) != 0;
+        while ok {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if let Some(n) = names.iter().find(|n| n.eq_ignore_ascii_case(&name)) {
+                found = Some(n.to_string());
+                break;
+            }
+            ok = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+fn running_process(_names: &[&str]) -> Option<String> {
+    None
 }

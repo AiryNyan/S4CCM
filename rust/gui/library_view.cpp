@@ -608,6 +608,18 @@ void DetailPanel::categoryChanged() {
     const QString key = cat->key();
     if (key.isEmpty() || items.isEmpty())
         return;
+    bool moves = false;
+    for (const auto& it : items)
+        moves = moves || (it->kind == u"package"_s && it->category != key);
+    if (moves && !gameClosedOrWarn(this, u"분류 바꾸기"_s)) {
+        // 바꾸지 않았으니 처음 보여 줄 때처럼 돌려 둔다: 하나면 그 분류, 여러 개면 빈칸.
+        QSignalBlocker block(cat);
+        if (items.size() == 1)
+            cat->setKey(items.first()->category);
+        else
+            cat->setCurrentIndex(-1);
+        return;
+    }
     for (const auto& it : items)
         if (it->kind == u"package"_s && it->category != key)
             fillItem(*it, coreCall("lib.set_category", {{"id"_L1, it->id}, {"key"_L1, key}}).toObject());
@@ -925,6 +937,8 @@ void LibraryPage::contextMenu(const QPoint& pos) {
 }
 
 void LibraryPage::setCategory(const QList<ItemPtr>& list, const QString& key) {
+    if (!gameClosedOrWarn(this, u"분류 바꾸기"_s))
+        return;
     for (const auto& it : list)
         fillItem(*it, coreCall("lib.set_category", {{"id"_L1, it->id}, {"key"_L1, key}}).toObject());
     reload();

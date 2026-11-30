@@ -199,6 +199,39 @@ static const char16_t* const UPDATE[] = {
     u"새 버전이 자리를 잡는 중…",
 };
 
+static const char16_t* const UNUSED[] = {
+    u"옷장 깊숙이 잠든 옷을 깨우는 중…",
+    u"마을 주민들 옷장까지 몰래 열어 보는 중…",
+    u"한 번도 안 입은 원피스에게 사정을 묻는 중…",
+    u"슬라이더가 정말 쓰이는지 하나씩 당겨 보는 중…",
+    u"세이브 파일 구석구석 먼지 터는 중…",
+    u"트레이 가족 앨범을 한 장씩 넘기는 중…",
+    u"이웃집 거실 소파 밑까지 살피는 중…",
+    u"신발장 맨 아래 칸을 확인하는 중…",
+    u"귀걸이 한 짝이 어디 갔는지 찾는 중…",
+    u"헤어 스타일 단골 명단을 정리하는 중…",
+    u"마을 사람 이름표를 하나씩 읽는 중…",
+    u"새 옷 태그가 아직 붙어 있는지 보는 중…",
+    u"화장대 서랍 속 립스틱 개수를 세는 중…",
+    u"주인 없는 모자를 분실물 상자에 넣는 중…",
+    u"부지마다 가구 배치도를 펼쳐 보는 중…",
+    u"쓰지 않는 벽지 샘플을 모으는 중…",
+    u"타투 도안집을 넘겨 보는 중…",
+    u"속눈썹이 누구 것인지 확인하는 중…",
+    u"오래된 영수증을 정리하는 중…",
+    u"옷걸이마다 이름표를 다는 중…",
+    u"할머니 옷장의 좀약 냄새를 견디는 중…",
+    u"이 바지 진짜 입긴 했는지 기억을 더듬는 중…",
+    u"세일 때 산 옷의 행방을 추적하는 중…",
+    u"마네킹에게 오늘 뭐 입었는지 묻는 중…",
+    u"플럼밥 아래 숨은 액세서리를 찾는 중…",
+    u"스킨 디테일 돋보기로 살피는 중…",
+    u"쓰레기통 비우기 전 마지막 점검 중…",
+    u"정리 정돈 전문가를 부르는 중…",
+    u"설렘 없는 옷에게 작별 인사를 준비하는 중…",
+    u"옷장에 숨 쉴 공간을 만들어 주는 중…",
+};
+
 template <size_t N>
 static void addAll(QStringList& out, const char16_t* const (&list)[N]) {
     for (const char16_t* q : list)
@@ -216,6 +249,7 @@ QStringList quipsFor(Quips set) {
     case Quips::Import: addAll(out, IMPORT); break;
     case Quips::Bisect: addAll(out, BISECT); break;
     case Quips::Update: addAll(out, UPDATE); break;
+    case Quips::Unused: addAll(out, UNUSED); break;
     default: break;
     }
     return out;

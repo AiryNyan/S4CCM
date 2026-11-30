@@ -225,6 +225,25 @@ void reveal(const QString& path) {
         QProcess::startDetached(u"explorer"_s, {u"/select,"_s, QDir::toNativeSeparators(QDir::cleanPath(path))});
 }
 
+bool gameClosedOrWarn(QWidget* parent, const QString& title) {
+    QString exe;
+    try {
+        exe = coreCall("launcher.running_game").toString();
+    } catch (const CoreError&) {
+        return true;   // 확인하지 못하면 막지 않는다 (코어가 작업 직전에 한 번 더 확인한다)
+    }
+    if (exe.isEmpty())
+        return true;
+    QMessageBox box(parent);
+    box.setWindowTitle(title);
+    box.setIcon(QMessageBox::Warning);
+    box.setText(u"게임이 실행 중입니다 (%1)"_s.arg(exe));
+    box.setStyleSheet(u"QLabel#qt_msgbox_label, QLabel#qt_msgbox_informativelabel { min-width: 380px; }"_s);   // 문장이 중간에서 끊기지 않게
+    box.setInformativeText(u"게임이 켜져 있는 동안에는 CC 파일을 옮기거나 지울 수 없습니다.\n게임을 완전히 끈 뒤 다시 시도해 주세요."_s);
+    box.exec();
+    return false;
+}
+
 bool confirm(QWidget* parent, const QString& title, const QString& text) {
     return QMessageBox::question(parent, title, text, QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes;
 }

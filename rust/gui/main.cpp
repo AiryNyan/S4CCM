@@ -101,8 +101,11 @@ int main(int argc, char** argv) {
         win.show();
         const QString selfTest = qEnvironmentVariable("S4CCM_SELFTEST");
         const QString importTest = qEnvironmentVariable("S4CCM_SELFTEST_IMPORT");
+        const QString unusedTest = qEnvironmentVariable("S4CCM_SELFTEST_UNUSED");
         if (!relocateDest.isEmpty())
             QTimer::singleShot(500, &win, [&win, relocateDest] { win.resumeRelocate(relocateDest); });
+        else if (!unusedTest.isEmpty())
+            QTimer::singleShot(1500, &win, [&win, unusedTest] { win.unusedSelfTest(unusedTest); });
         else if (!selfTest.isEmpty() && !importTest.isEmpty())
             QTimer::singleShot(1500, &win, [&win, selfTest, importTest] { win.importSelfTest(selfTest, importTest); });
         else if (!selfTest.isEmpty())

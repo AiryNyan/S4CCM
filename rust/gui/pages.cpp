@@ -120,6 +120,8 @@ void OrganizePage::apply() {
             chosen << QJsonObject{{"id"_L1, plans[i].item->id}, {"target_rel"_L1, plans[i].targetRel}};
     if (chosen.isEmpty())
         return;
+    if (!gameClosedOrWarn(this, u"자동 정리"_s))
+        return;
     if (!confirm(this, u"자동 정리"_s, u"CC %1개를 분류 폴더로 옮길까요?\n(설정의 '자동 정리 되돌리기'로 원래대로 돌릴 수 있습니다)"_s.arg(chosen.size())))
         return;
     const QString label = u"%1 (%2개)"_s.arg(core().organizeLabel).arg(chosen.size());
@@ -480,12 +482,8 @@ QList<ItemPtr> BisectPage::scopeItems() {
     return items;
 }
 
-bool BisectPage::gameClosedOrWarn(const QString& what) {
-    if (gameRunning()) {
-        QMessageBox::warning(this, u"충돌 테스트"_s, u"게임이 실행 중입니다. 게임을 끈 뒤 %1."_s.arg(what));
-        return false;
-    }
-    return true;
+bool BisectPage::gameClosedOrWarn(const QString&) {
+    return ::gameClosedOrWarn(this, u"충돌 테스트"_s);
 }
 
 void BisectPage::start() {
@@ -892,6 +890,8 @@ void DuplicatesPage::apply(const QString& action) {
             return;
         }
     }
+    if (!::gameClosedOrWarn(this, u"중복 정리"_s))
+        return;
     QStringList lines;
     for (const auto& i : items.mid(0, 10))
         lines << u"· "_s + i->name;
@@ -1020,6 +1020,8 @@ void SettingsPage::undoStatus() {
 void SettingsPage::undoOrganize() {
     const QJsonArray h = coreCall("lib.organize_history").toArray();
     const int runs = h[0].toInt(), files = h[1].toInt();
+    if (runs && !gameClosedOrWarn(this, u"자동 정리 되돌리기"_s))
+        return;
     if (!runs || !confirm(this, u"자동 정리 되돌리기"_s, u"자동 정리 %1번으로 옮긴 파일 %2개를 원래 폴더로 되돌릴까요?"_s.arg(runs).arg(files)))
         return;
     int n = 0;

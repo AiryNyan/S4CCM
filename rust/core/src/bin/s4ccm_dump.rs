@@ -155,6 +155,165 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "history": history,
             })
         }
+        "unused" => {
+            // unused <sims_dir>: 안 쓰는 CC 정리 검사 결과 (S4CCM_HOME 사용)
+            let mut config = Config::default();
+            config.sims_dir = args[1].clone();
+            let lib = Library::new(config)?;
+            lib.scan(None)?;
+            let t = Instant::now();
+            let mut steps = Vec::new();
+            let rep = s4ccm_core::unused::scan(&lib, &{
+                // 검증용: S4CCM_UNUSED_OPTS="trays=0|1;saves=0|1;tray_keys=a,b;save_names=x,y"
+                let mut o = s4ccm_core::unused::Options::default();
+                for part in std::env::var("S4CCM_UNUSED_OPTS").unwrap_or_default().split(';') {
+                    let Some((k, v)) = part.split_once('=') else { continue };
+                    let list = || Some(v.split(',').map(|x| x.to_string()).collect());
+                    match k {
+                        "trays" => o.trays = v == "1",
+                        "saves" => o.saves = v == "1",
+                        "tray_keys" => o.tray_keys = list(),
+                        "save_names" => o.save_names = list(),
+                        _ => {}
+                    }
+                }
+                o
+            }, Some(&mut |i, n, w: &str| steps.push(format!("{i}/{n} {w}"))))?;
+            eprintln!("unused scan: {:.2}s", t.elapsed().as_secs_f64());
+            json!({
+                "secs": t.elapsed().as_secs_f64(), "steps": steps, "trays": rep.trays, "saves": rep.saves, "errors": rep.errors,
+                "used": rep.used.iter().map(|(i, s)| json!({"path": i.rel_path, "category": i.category, "sources": s})).collect::<Vec<_>>(),
+                "unused": rep.unused.iter().map(|i| json!({"path": i.rel_path, "category": i.category, "status": i.status})).collect::<Vec<_>>(),
+            })
+        }
+        "usedcc" => {
+            // usedcc <sims_dir> [save files...]: 트레이·세이브에서 찾은 CC 비교 (안 쓰는 CC 정리 검증용)
+            use std::collections::{BTreeMap, BTreeSet, HashMap};
+            let sims = &args[1];
+            let mut config = Config::default();
+            config.sims_dir = sims.clone();
+            let lib = Library::new(config)?;
+            let t = Instant::now();
+            lib.scan(None)?;
+            eprintln!("scan: {:.2}s", t.elapsed().as_secs_f64());
+            let id_map = lib.db.res_id_map()?;
+            let items = lib.items()?;
+            let by_fp: HashMap<&str, &db::Item> =
+                items.iter().filter(|i| i.kind == "package").map(|i| (i.fingerprint.as_str(), i)).collect();
+            let desc = |fp: &str| -> Value {
+                match by_fp.get(fp) {
+                    Some(i) => json!({"path": i.rel_path, "category": i.category,
+                        "group": s4ccm_core::categories::group_of(&i.category), "status": i.status}),
+                    None => json!({"path": fp}),
+                }
+            };
+            // 트레이
+            let t = Instant::now();
+            let trays = tray::load_tray(&pyos::join(sims, "Tray"));
+            let mut tray_used: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            let mut used_cc_total = BTreeSet::new();
+            let mut tray_list = Vec::new();
+            for e in &trays {
+                let mut n = 0;
+                for path in e.data_files() {
+                    let Ok(data) = std::fs::read(&path) else { continue };
+                    for (_id, fps) in tray::matching_id_values(&data, &id_map) {
+                        for fp in fps {
+                            if by_fp.contains_key(fp.as_str()) {
+                                tray_used.entry(fp.clone()).or_default().insert(e.name.clone());
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+                let cc = tray::used_cc(&lib, e, Some(&id_map))?;
+                used_cc_total.extend(cc.iter().map(|i| i.fingerprint.clone()));
+                tray_list.push(json!({"name": e.name, "kind": e.kind_label(), "sims": e.sims.iter().map(|s| s.full_name()).collect::<Vec<_>>(),
+                    "files": e.data_files().iter().map(|f| pyos::basename(f)).collect::<Vec<_>>(), "hits": n, "used_cc": cc.len()}));
+            }
+            let tray_secs = t.elapsed().as_secs_f64();
+            // 세이브
+            let save_paths: Vec<String> = if args.len() > 2 {
+                args[2..].to_vec()
+            } else {
+                saves::save_files(&pyos::join(sims, "saves")).into_iter().take(1).collect()
+            };
+            let mut save_used: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            let mut save_info = Vec::new();
+            let mut save_where: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for sp in &save_paths {
+                let t = Instant::now();
+                let mut pk = s4ccm_core::dbpf::Package::open(sp).map_err(|e| format!("{sp}: {e:?}"))?;
+                let entries = pk.entries.clone();
+                let mut by_type: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+                let mut bytes = 0usize;
+                let mut failed = 0usize;
+                for e in &entries {
+                    let ty = format!("{:08X}", e.type_);
+                    let slot = by_type.entry(ty.clone()).or_default();
+                    slot.0 += 1;
+                    let Ok(data) = pk.read(e) else { failed += 1; continue };
+                    bytes += data.len();
+                    slot.1 += data.len();
+                    for (id, fps) in tray::matching_id_values(&data, &id_map) {
+                        for fp in fps {
+                            if by_fp.contains_key(fp.as_str()) {
+                                save_used.entry(fp.clone()).or_default().insert(format!("{ty}:{id:016X}"));
+                                slot.2 += 1;
+                            }
+                        }
+                    }
+                    // 세이브 데이터: 최상위 칸별로, 심 기록(6번)은 심 이름별로 나눠 어디서 찾았는지 기록
+                    if e.type_ == 0x0D {
+                        use s4ccm_core::proto::{lazy_fields, LVal};
+                        for f in lazy_fields(&data) {
+                            let Ok((n, _wt, v)) = f else { break };
+                            let LVal::Bytes(b) = v else { continue };
+                            let who = if n == 6 {
+                                let (mut fst, mut lst) = (String::new(), String::new());
+                                for g in lazy_fields(b) {
+                                    let Ok((fnum, _w, x)) = g else { break };
+                                    match (fnum, x) {
+                                        (5, LVal::Bytes(s)) => fst = String::from_utf8_lossy(s).into_owned(),
+                                        (6, LVal::Bytes(s)) => lst = String::from_utf8_lossy(s).into_owned(),
+                                        _ => {}
+                                    }
+                                }
+                                format!("sim:{lst}{fst}")
+                            } else {
+                                format!("field:{n}")
+                            };
+                            for (_id, fps) in tray::matching_id_values(b, &id_map) {
+                                for fp in fps {
+                                    if by_fp.contains_key(fp.as_str()) {
+                                        save_where.entry(fp.clone()).or_default().insert(who.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                save_info.push(json!({"save": pyos::basename(sp), "resources": entries.len(), "failed": failed,
+                    "mb": bytes as f64 / 1e6, "secs": t.elapsed().as_secs_f64(),
+                    "by_type": by_type.iter().map(|(k, v)| json!({"type": k, "count": v.0, "bytes": v.1, "hits": v.2})).collect::<Vec<_>>()}));
+            }
+            let tray_set: BTreeSet<&String> = tray_used.keys().collect();
+            let save_set: BTreeSet<&String> = save_used.keys().collect();
+            let mut by_group: BTreeMap<String, usize> = BTreeMap::new();
+            for i in by_fp.values() {
+                *by_group.entry(s4ccm_core::categories::group_of(&i.category).to_string()).or_default() += 1;
+            }
+            json!({
+                "library_packages": by_fp.len(), "library_by_group": by_group, "res_ids": id_map.len(),
+                "tray_secs": tray_secs, "trays": tray_list,
+                "tray_count": tray_set.len(), "used_cc_total": used_cc_total.len(),
+                "saves": save_info, "save_count": save_set.len(),
+                "both": tray_set.intersection(&save_set).count(),
+                "tray_only": tray_set.difference(&save_set).map(|fp| { let mut d = desc(fp); d["trays"] = json!(tray_used[*fp]); d }).collect::<Vec<_>>(),
+                "save_only": save_set.difference(&tray_set).map(|fp| { let mut d = desc(fp); d["refs"] = json!(save_used[*fp].iter().take(5).collect::<Vec<_>>()); d["ref_count"] = json!(save_used[*fp].len()); d["where"] = json!(save_where.get(*fp)); d }).collect::<Vec<_>>(),
+                "both_list": tray_set.intersection(&save_set).map(|fp| { let mut d = desc(fp); d["where"] = json!(save_where.get(*fp)); d["trays"] = json!(tray_used[*fp]); d }).collect::<Vec<_>>(),
+            })
+        }
         "saves" => {
             let mut out = Vec::new();
             for p in saves::save_files(&args[1]) {

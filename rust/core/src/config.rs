@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::pyos;
 
 pub const APP_NAME: &str = "S4CCM";
-pub const VERSION: &str = "1.4.0";
+pub const VERSION: &str = "1.5.0";
 
 pub fn app_dir() -> String {
     let base = match std::env::var("S4CCM_HOME").ok().filter(|s| !s.is_empty()) {

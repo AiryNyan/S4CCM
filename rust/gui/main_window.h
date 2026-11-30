@@ -11,6 +11,7 @@ class TrayPage;
 class DuplicatesPage;
 class SettingsPage;
 class SymlinkPage;
+class UnusedPage;
 
 class MainWindow : public QMainWindow {
 public:
@@ -19,6 +20,7 @@ public:
     void importSelfTest(const QString& dir, const QString& path);   // 검증용: 가져오기 과정을 캡처 (S4CCM_SELFTEST_IMPORT)
     // 관리자 권한으로 다시 켜진 S4CCM 에서: 시작 스캔이 끝나면 Mods 를 옮기고 종료 코드와 함께 끝낸다.
     void resumeRelocate(const QString& dest);
+    void unusedSelfTest(const QString& dir);   // 검증용: 안 쓰는 CC 정리 검사 화면을 캡처 (S4CCM_SELFTEST_UNUSED, 정리는 하지 않음)
 
 protected:
     void changeEvent(QEvent* e) override;
@@ -74,6 +76,7 @@ private:
     TrayPage* tray;
     DuplicatesPage* dupes;
     SymlinkPage* symlink;
+    UnusedPage* unusedPage;
     SettingsPage* settings;
     QStackedWidget* pages;
     QHash<QString, Page*> pageMap;

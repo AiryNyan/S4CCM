@@ -4,6 +4,7 @@
 #include "library_view.h"
 #include "pages.h"
 #include "symlink_page.h"
+#include "unused_page.h"
 #include "tray_page.h"
 
 #define NOMINMAX
@@ -57,6 +58,8 @@ MainWindow::MainWindow() {
     symlink->changed = [this] { library->reload(); };
     symlink->requestElevation = [this](const QString& dest) { elevateRelocate(dest); };
     dupes->changed = [this] { library->reload(); };
+    unusedPage = new UnusedPage;
+    unusedPage->changed = [this] { library->reload(); };
     settings = new SettingsPage;
     settings->simsDirChanged = [this] { simsDirChanged(); };
     settings->themeChanged = [this](const QString& theme) { themeChanged(theme); };
@@ -68,7 +71,7 @@ MainWindow::MainWindow() {
     pages = new QStackedWidget;
     const QList<std::pair<QString, Page*>> order = {
         {u"library"_s, library}, {u"organize"_s, organize}, {u"cfg"_s, cfgpage}, {u"bisect"_s, bisect},
-        {u"dupes"_s, dupes}, {u"symlink"_s, symlink}, {u"settings"_s, settings}, {u"tray"_s, tray}};
+        {u"dupes"_s, dupes}, {u"unused"_s, unusedPage}, {u"symlink"_s, symlink}, {u"settings"_s, settings}, {u"tray"_s, tray}};
     for (const auto& [key, w] : order) {
         pageMap.insert(key, w);
         pages->addWidget(w);
@@ -214,6 +217,7 @@ void MainWindow::buildSidebar() {
     add(tools, u"Resource.cfg"_s, page(u"cfg"_s));
     add(tools, u"충돌 테스트"_s, page(u"bisect"_s));
     add(tools, u"중복 검사"_s, page(u"dupes"_s));
+    add(tools, u"안 쓰는 CC 정리"_s, page(u"unused"_s));
     add(tools, u"심볼릭 링크"_s, page(u"symlink"_s));
     add(tools, u"설정"_s, page(u"settings"_s));
     tools->setExpanded(true);
@@ -394,8 +398,12 @@ void MainWindow::detailAction(const QString& action) {
     if (action == u"reveal"_s) {
         reveal(libAbs(items.first()->relPath));
     } else if (action == u"enable"_s || action == u"disable"_s) {
+        if (!gameClosedOrWarn(this, action == u"enable"_s ? u"활성화"_s : u"비활성화"_s))
+            return;
         setStatus(items, action == u"enable"_s ? u"active"_s : u"disabled"_s);
     } else if (action == u"trash"_s) {
+        if (!gameClosedOrWarn(this, u"휴지통으로 삭제"_s))
+            return;
         QStringList lines;
         for (const auto& i : items.mid(0, 10))
             lines << u"· "_s + i->name;
@@ -461,6 +469,8 @@ void MainWindow::importPaths(QStringList paths) {
         QMessageBox::information(this, u"모드 추가"_s, u"이미 모드 폴더 안에 있는 파일입니다. [다시 스캔]을 누르세요."_s);
         return;
     }
+    if (!gameClosedOrWarn(this, u"CC 추가"_s))
+        return;
     QJsonObject plan;
     try {
         plan = runWithLoading(this, u"추가할 파일을 살펴보는 중"_s, [kept](const LoadProgress& progress) {
@@ -606,6 +616,42 @@ void MainWindow::selfTest(const QString& dir) {
                 list->setCurrentRow(0);
             shot(u"tray_selected"_s);
         }
+    }
+    QApplication::quit();
+}
+
+void MainWindow::unusedSelfTest(const QString& dir) {
+    if (isBusy() || statusLabel_->text().isEmpty()) {
+        QTimer::singleShot(500, this, [this, dir] { unusedSelfTest(dir); });
+        return;
+    }
+    QDir().mkpath(dir);
+    auto shot = [&](const QString& name) {
+        QApplication::processEvents();
+        QApplication::processEvents();
+        grab().save(dir + u'/' + name + u".png"_s);
+    };
+    if (qEnvironmentVariableIsSet("S4CCM_TEST_GAME_RUNNING")) {
+        // 게임이 켜져 있다고 가정: 라이브러리에서 비활성화를 눌렀을 때 뜨는 안내를 캡처하고 닫는다 (파일은 건드리지 않음).
+        if (auto* grid = library->findChild<QListView*>(u"grid"_s))
+            grid->setCurrentIndex(grid->model()->index(0, 0));
+        QTimer::singleShot(1000, this, [dir] {
+            if (QWidget* w = QApplication::activeModalWidget()) {
+                w->grab().save(dir + u"/game_warning.png"_s);
+                w->close();
+            }
+        });
+        detailAction(u"disable"_s);
+        shot(u"after_warning"_s);
+        QApplication::quit();
+        return;
+    }
+    goTo(u"unused"_s);
+    shot(u"unused_empty"_s);
+    unusedPage->run();
+    for (int i = 0; i < unusedPage->tabWidget()->count(); ++i) {
+        unusedPage->tabWidget()->setCurrentIndex(i);
+        shot(u"unused_tab%1"_s.arg(i));
     }
     QApplication::quit();
 }

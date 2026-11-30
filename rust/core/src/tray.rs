@@ -885,7 +885,15 @@ pub fn sim_thumbs(entry: &TrayEntry, cache_dir: &str) -> Result<Vec<String>> {
 }
 
 /// 파일 안에서 리소스 ID 일 수 있는 값을 모두 훑어 `id_map` 에 있는 것만 돌려준다.
-fn matching_ids<'a>(data: &[u8], id_map: &'a HashMap<u64, HashSet<String>>) -> Vec<&'a HashSet<String>> {
+pub fn matching_ids<'a>(data: &[u8], id_map: &'a HashMap<u64, HashSet<String>>) -> Vec<&'a HashSet<String>> {
+    matching_id_values(data, id_map).into_values().collect()
+}
+
+/// `matching_ids` 와 같지만 찾은 ID 값도 함께 돌려준다.
+pub fn matching_id_values<'a>(
+    data: &[u8],
+    id_map: &'a HashMap<u64, HashSet<String>>,
+) -> HashMap<u64, &'a HashSet<String>> {
     let mut hits: HashMap<u64, &HashSet<String>> = HashMap::new();
     for w in data.windows(8) {
         let v = u64::from_le_bytes(w.try_into().unwrap());
@@ -924,7 +932,7 @@ fn matching_ids<'a>(data: &[u8], id_map: &'a HashMap<u64, HashSet<String>>) -> V
             i = end;
         }
     }
-    hits.into_values().collect()
+    hits
 }
 
 /// 이 트레이 항목이 쓰는 CC (설치된 패키지 중에서).
