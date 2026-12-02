@@ -44,6 +44,17 @@ OrganizePage::OrganizePage() {
     table->verticalHeader()->setDefaultSectionSize(38);
     table->setShowGrid(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(table, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const int r = table->rowAt(pos.y());
+        if (r < 0)
+            return;
+        if (!table->selectionModel()->isRowSelected(r, {}))
+            table->selectRow(r);
+        QMenu menu(this);
+        menu.addAction(u"자동 정리에서 제외"_s, this, [this] { keepInPlace(); });
+        menu.exec(table->viewport()->mapToGlobal(pos));
+    });
     lay->addWidget(table, 1);
     auto* row = new QHBoxLayout;
     summary = new QLabel;
@@ -165,6 +176,34 @@ void OrganizePage::editExcludes() {
         excludesChanged();
 }
 
+// 고른 줄의 CC를 지금 위치 그대로 두고, 다음부터 자동 정리 목록에 나오지 않게 한다 (직접 분류한 것으로 표시).
+void OrganizePage::keepInPlace() {
+    QList<int> rows;
+    for (const QModelIndex& ix : table->selectionModel()->selectedRows())
+        if (ix.row() < plans.size())
+            rows << ix.row();
+    if (rows.isEmpty())
+        return;
+    std::sort(rows.begin(), rows.end());
+    const Plan& first = plans[rows.first()];
+    const QString what = rows.size() == 1 ? u"'%1'"_s.arg(first.item->name) : u"CC %1개"_s.arg(rows.size());
+    const QString where = rows.size() == 1 ? u"\n지금 위치: %1"_s.arg(rsplitHead(first.item->relPath)) : QString();
+    if (!confirm(this, u"자동 정리에서 제외"_s,
+                 u"%1이(가) 제대로 된 위치에 있는 건가요?%2\n\n"
+                 u"맞다면 지금 위치에 그대로 두고, 다음부터 자동 정리가 옮기지 않습니다.\n"
+                 u"(라이브러리에서 분류를 바꾸면 그 분류 폴더로 옮겨집니다)"_s.arg(what, where)))
+        return;
+    try {
+        for (int r : rows) {
+            const ItemPtr& it = plans[r].item;
+            coreCall("lib.set_category", {{"id"_L1, it->id}, {"key"_L1, it->category}, {"move"_L1, false}});
+        }
+    } catch (const CoreError& ex) {
+        QMessageBox::warning(this, u"자동 정리에서 제외"_s, u"제외하지 못했습니다: "_s + ex.msg);
+    }
+    refreshPage();
+}
+
 void OrganizePage::recat(int row, CategoryCombo* combo) {
     Plan& p = plans[row];
     fillItem(*p.item, coreCall("lib.set_category", {{"id"_L1, p.item->id}, {"key"_L1, combo->key()}, {"move"_L1, false}}).toObject());
@@ -193,7 +232,6 @@ void OrganizePage::apply() {
         return;
     const QString label = u"%1 (%2개)"_s.arg(core().organizeLabel).arg(chosen.size());
     int n = 0;
-    QJsonObject rc;
     try {
         n = runWithLoading(this, u"자동 정리 중"_s, [&](const LoadProgress& progress) {
             const QJsonValue moved = coreCall("lib.apply_moves", {{"plans"_L1, chosen}, {"label"_L1, label}},
@@ -205,19 +243,10 @@ void OrganizePage::apply() {
         QMessageBox::warning(this, u"자동 정리"_s, u"정리 중 오류: "_s + ex.msg);
         n = 0;
     }
-    // 정리한 폴더(특히 00_Overrides)를 게임이 읽도록 Resource.cfg를 프로그램 기본값으로 맞춘다 (맞으면 그대로).
-    QString rcNote;
-    try {
-        rc = coreCall("rc.ensure_for_organize").toObject();
-        if (rc["changed"_L1].toBool())
-            rcNote = u"\n\nResource.cfg를 프로그램 기본값으로 맞췄습니다."_s;
-    } catch (const CoreError& ex) {
-        rcNote = u"\n\nResource.cfg를 맞추지 못했습니다: "_s + ex.msg + u"\n도구 › Resource.cfg에서 [기본값으로] → [저장]을 눌러 주세요."_s;
-    }
     if (changed)
         changed();
     refreshPage();
-    QMessageBox::information(this, u"자동 정리"_s, u"%1개 파일을 옮겼습니다."_s.arg(n) + rcNote);
+    QMessageBox::information(this, u"자동 정리"_s, u"%1개 파일을 옮겼습니다."_s.arg(n));
 }
 
 // ---------------------------------------------------------------- ResourceCfgPage

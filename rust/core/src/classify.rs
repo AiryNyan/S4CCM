@@ -224,6 +224,18 @@ pub fn classify_failed(ex: &DbpfError) -> Classification {
     c
 }
 
+/// 파일 이름으로 바로 정하는 수동 규칙: (이름 앞부분, 분류, 판정 근거).
+/// 이름 앞의 `!`, `_` 같은 기호는 무시하고 대소문자도 가리지 않는다.
+const MANUAL_RULES: &[(&str, &str, &str)] = &[
+    // 한글화 모드: 게임 문자열을 덮어써야 하므로 오버레이에 둔다.
+    ("wamtik", "overrides", "한글화 모드 (WAMTIK)"),
+];
+
+fn manual_rule(name: &str) -> Option<(&'static str, &'static str)> {
+    let bare = name.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    MANUAL_RULES.iter().find(|(prefix, _, _)| bare.starts_with(prefix)).map(|(_, cat, why)| (*cat, *why))
+}
+
 pub fn classify_open(pk: &mut Package) -> Classification {
     let name = pyos::splitext(&pyos::basename(&pk.path)).0;
     let mut types: HashMap<u32, usize> = HashMap::new();
@@ -232,6 +244,9 @@ pub fn classify_open(pk: &mut Package) -> Classification {
     }
     let count = |t: u32| types.get(&t).copied().unwrap_or(0);
     let n_entries = pk.entries.len();
+    if let Some((cat, why)) = manual_rule(&name) {
+        return Classification::new(cat, 1.0, why, n_entries);
+    }
     let mut result = Classification::new(cats::UNSORTED, 0.0, "알 수 없는 구성", n_entries);
 
     if count(T_CASP) > 0 {

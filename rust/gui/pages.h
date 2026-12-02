@@ -22,6 +22,7 @@ private:
     void checkAll(bool on);
     void apply();
     void editExcludes();
+    void keepInPlace();
 
     QList<Plan> plans;
     QTableWidget* table;

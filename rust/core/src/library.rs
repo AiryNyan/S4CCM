@@ -785,9 +785,9 @@ impl Library {
             if it.status != "active" || config.organize_excluded(&it.rel_path) {
                 continue;
             }
-            // 사용자가 직접 분류를 정한 CC는 이미 분류된 것으로 본다 (자동 정리가 옮기지 않는다).
+            // 사용자가 직접 분류를 정했거나 지금 위치가 맞다고 한 CC는 이미 분류된 것으로 본다 (자동 정리가 옮기지 않는다).
             // 자동 정리 화면에서 분류를 고친 줄은 그 화면이 이동 위치를 직접 넘기므로 그대로 옮겨진다.
-            if skip_user_set && it.kind == "package" && it.user_set {
+            if skip_user_set && it.user_set {
                 continue;
             }
             if it.kind == "script" {
