@@ -33,11 +33,13 @@ private:
     struct Side {
         QString type, group, category, status, page;
         QTreeWidgetItem* item = nullptr;
+        QString folder;   // 따로 보여 주는 제외 폴더 항목
     };
     QAction* act(QToolBar* tb, const QString& text, std::function<void()> fn, const QKeySequence& shortcut = {}, const QString& tip = {});
     void startup();
     void simsDirChanged();
     void buildSidebar();
+    void libraryLayoutChanged();
     void paintSidebar();
     void themeChanged(const QString& theme);
     void updateCounts();

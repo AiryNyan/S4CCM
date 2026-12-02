@@ -56,6 +56,8 @@ struct Config {
     QString simsDir, gameExe, theme, viewMode, modsDir, skipVersion;
     bool clearThumbcacheOnLaunch = false;
     int thumbSize = 128;
+    QStringList organizeExclude;   // 자동 정리 제외 폴더 (Mods 기준, '/' 구분)
+    bool separateExcluded = false; // 제외 폴더를 라이브러리에 따로 보여 줄지
 };
 
 struct Core {
@@ -71,6 +73,8 @@ void coreInit();                                                  // Config.load
 void setConfig(const QJsonObject& values, bool save = false);     // 값을 바꾸고, save 면 파일에 쓴다
 inline void saveConfig() { setConfig({}, true); }
 QString libAbs(const QString& rel);                               // Library.abs
+// 라이브러리에서 따로 보여 줄 제외 폴더 가운데 이 항목이 든 폴더 (없거나 따로 보이지 않으면 빈 문자열).
+QString separatedFolderOf(const QString& relPath);
 
 // Python 의 str.rsplit("/", 1) 앞/뒤 조각.
 QString rsplitHead(const QString& s);

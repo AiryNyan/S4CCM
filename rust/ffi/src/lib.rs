@@ -376,6 +376,12 @@ fn dispatch(method: &str, a: &Value, mut progress: Progress) -> Result<Value> {
         }
         "rc.set_option" => return Ok(json!(rc::set_option(&s(a, "sims"), &s(a, "key"), &s(a, "value"))?)),
         "launcher.running" => return Ok(json!(launcher::game_running())),
+        "launcher.clear_thumbcache" => {
+            if let Some(exe) = launcher::running_game() {
+                return Err(Error::msg(launcher::game_running_message(&exe)));
+            }
+            return Ok(json!(launcher::clear_thumbcache_file(&s(a, "sims"))?));
+        }
         "launcher.running_game" => return Ok(json!(launcher::running_game())),
         // ---- 자동 업데이트 (GitHub 릴리스)
         "update.check" => {
@@ -430,6 +436,8 @@ fn dispatch(method: &str, a: &Value, mut progress: Progress) -> Result<Value> {
                         ("skip_version", Value::String(x)) => c.skip_version = x.clone(),
                         ("clear_thumbcache_on_launch", Value::Bool(x)) => c.clear_thumbcache_on_launch = *x,
                         ("thumb_size", x) => c.thumb_size = x.as_i64().unwrap_or(c.thumb_size),
+                        ("separate_excluded", Value::Bool(x)) => c.separate_excluded = *x,
+                        ("organize_exclude", Value::Array(x)) => c.set_organize_exclude(x.iter().filter_map(|v| v.as_str())),
                         _ => {}
                     }
                 }
@@ -451,6 +459,14 @@ fn dispatch(method: &str, a: &Value, mut progress: Progress) -> Result<Value> {
         "lib.items" => items_json(&lib.items()?),
         "lib.abs" => json!(lib.abs(&s(a, "rel"))),
         "lib.folder_for" => json!(lib.folder_for(&s(a, "key"))),
+        // 자동 정리 뒤: Resource.cfg 가 정리한 폴더(특히 오버레이)를 읽지 못하면 프로그램 기본값으로 맞춘다.
+        "rc.ensure_for_organize" => {
+            let mods = lib.config.read().mods_dir();
+            match rc::ensure_for_organize(&mods, &lib.folder_for("overrides"))? {
+                None => json!({"changed": false}),
+                Some(backup) => json!({"changed": true, "backup": backup}),
+            }
+        }
         "lib.get" => lib.db.get(i(a, "id"))?.as_ref().map(item_json).unwrap_or(Value::Null),
         "lib.names" => {
             // 충돌 테스트 목록용: id → [이름, 분류] (없는 항목은 null)

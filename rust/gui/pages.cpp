@@ -56,6 +56,10 @@ OrganizePage::OrganizePage() {
     addButton(u"모두 선택"_s, [this] { checkAll(true); });
     addButton(u"모두 해제"_s, [this] { checkAll(false); });
     addButton(u"목록 새로고침"_s, [this] { refreshPage(); });
+    bExclude = new QPushButton;
+    bExclude->setToolTip(u"직접 관리하는 폴더를 넣어 두면 자동 정리가 그 안의 CC를 옮기지 않습니다."_s);
+    connect(bExclude, &QPushButton::clicked, this, [this] { editExcludes(); });
+    row->addWidget(bExclude);
     bApply = new QPushButton(u"자동 정리 시작"_s);
     bApply->setObjectName(u"primary"_s);
     connect(bApply, &QPushButton::clicked, this, [this] { apply(); });
@@ -96,6 +100,69 @@ void OrganizePage::refreshPage() {
     }
     summary->setText(plans.isEmpty() ? u"모든 CC가 이미 정리되어 있습니다."_s : u"이동할 CC %1개"_s.arg(plans.size()));
     bApply->setEnabled(!plans.isEmpty());
+    const int nEx = int(cfg().organizeExclude.size());
+    bExclude->setText(nEx ? u"제외 폴더 (%1)…"_s.arg(nEx) : u"제외 폴더…"_s);
+}
+
+// 자동 정리가 건드리지 않을 폴더 목록. 사용자가 직접 관리하는 폴더를 넣는다.
+bool editOrganizeExcludes(QWidget* parent) {
+    QDialog d(parent);
+    d.setWindowTitle(u"자동 정리 제외 폴더"_s);
+    d.resize(520, 380);
+    auto* lay = new QVBoxLayout(&d);
+    auto* info = new QLabel(u"여기 넣은 폴더 안의 CC는 자동 정리가 옮기지 않습니다.\n"
+                            u"직접 관리하는 폴더를 넣어 두세요. 라이브러리에는 그대로 보입니다."_s);
+    info->setWordWrap(true);
+    lay->addWidget(info);
+    auto* list = new QListWidget;
+    for (const QString& f : cfg().organizeExclude)
+        list->addItem(u"Mods/"_s + f);
+    lay->addWidget(list, 1);
+    auto* row = new QHBoxLayout;
+    auto* bAdd = new QPushButton(u"폴더 추가…"_s);
+    auto* bDel = new QPushButton(u"선택 삭제"_s);
+    row->addWidget(bAdd);
+    row->addWidget(bDel);
+    row->addStretch(1);
+    auto* bOk = new QPushButton(u"저장"_s);
+    bOk->setObjectName(u"primary"_s);
+    auto* bCancel = new QPushButton(u"취소"_s);
+    row->addWidget(bOk);
+    row->addWidget(bCancel);
+    lay->addLayout(row);
+
+    const QString mods = QDir::cleanPath(cfg().modsDir);
+    QObject::connect(bAdd, &QPushButton::clicked, &d, [&d, list, mods] {
+        const QString picked = QFileDialog::getExistingDirectory(&d, u"제외할 폴더 선택 (Mods 안)"_s, mods);
+        if (picked.isEmpty())
+            return;
+        const QString rel = QDir(mods).relativeFilePath(QDir::cleanPath(picked));
+        if (rel.isEmpty() || rel == u"."_s || rel.startsWith(u".."_s) || QDir::isAbsolutePath(rel)) {
+            QMessageBox::warning(&d, u"자동 정리 제외 폴더"_s, u"Mods 폴더 안에 있는 하위 폴더를 골라 주세요.\n(Mods 폴더 자체는 넣을 수 없습니다)"_s);
+            return;
+        }
+        const QString text = u"Mods/"_s + rel;
+        if (list->findItems(text, Qt::MatchFixedString).isEmpty())
+            list->addItem(text);
+    });
+    QObject::connect(bDel, &QPushButton::clicked, &d, [list] { qDeleteAll(list->selectedItems()); });
+    QObject::connect(bOk, &QPushButton::clicked, &d, &QDialog::accept);
+    QObject::connect(bCancel, &QPushButton::clicked, &d, &QDialog::reject);
+    if (d.exec() != QDialog::Accepted)
+        return false;
+    QJsonArray folders;
+    for (int i = 0; i < list->count(); ++i)
+        folders << list->item(i)->text().mid(5);   // "Mods/" 떼고 저장
+    setConfig({{"organize_exclude"_L1, folders}}, true);
+    return true;
+}
+
+void OrganizePage::editExcludes() {
+    if (!editOrganizeExcludes(this))
+        return;
+    refreshPage();
+    if (excludesChanged)
+        excludesChanged();
 }
 
 void OrganizePage::recat(int row, CategoryCombo* combo) {
@@ -126,6 +193,7 @@ void OrganizePage::apply() {
         return;
     const QString label = u"%1 (%2개)"_s.arg(core().organizeLabel).arg(chosen.size());
     int n = 0;
+    QJsonObject rc;
     try {
         n = runWithLoading(this, u"자동 정리 중"_s, [&](const LoadProgress& progress) {
             const QJsonValue moved = coreCall("lib.apply_moves", {{"plans"_L1, chosen}, {"label"_L1, label}},
@@ -137,10 +205,19 @@ void OrganizePage::apply() {
         QMessageBox::warning(this, u"자동 정리"_s, u"정리 중 오류: "_s + ex.msg);
         n = 0;
     }
+    // 정리한 폴더(특히 00_Overrides)를 게임이 읽도록 Resource.cfg를 프로그램 기본값으로 맞춘다 (맞으면 그대로).
+    QString rcNote;
+    try {
+        rc = coreCall("rc.ensure_for_organize").toObject();
+        if (rc["changed"_L1].toBool())
+            rcNote = u"\n\nResource.cfg를 프로그램 기본값으로 맞췄습니다."_s;
+    } catch (const CoreError& ex) {
+        rcNote = u"\n\nResource.cfg를 맞추지 못했습니다: "_s + ex.msg + u"\n도구 › Resource.cfg에서 [기본값으로] → [저장]을 눌러 주세요."_s;
+    }
     if (changed)
         changed();
     refreshPage();
-    QMessageBox::information(this, u"자동 정리"_s, u"%1개 파일을 옮겼습니다."_s.arg(n));
+    QMessageBox::information(this, u"자동 정리"_s, u"%1개 파일을 옮겼습니다."_s.arg(n) + rcNote);
 }
 
 // ---------------------------------------------------------------- ResourceCfgPage
@@ -511,7 +588,7 @@ void BisectPage::launch() {
                                                    u"직접 게임을 켜서 확인한 뒤 결과 버튼을 눌러도 됩니다."_s);
         return;
     }
-    coreCall("launcher.launch", {{"exe"_L1, exe}, {"sims"_L1, cfg().simsDir}, {"clear"_L1, cfg().clearThumbcacheOnLaunch}});
+    coreCall("launcher.launch", {{"exe"_L1, exe}, {"sims"_L1, cfg().simsDir}, {"clear"_L1, false}});
     watchState = u"starting"_s;
     watchStarted = now();
     watchTimer->start();
@@ -950,15 +1027,42 @@ SettingsPage::SettingsPage() {
     exeStatusLabel = new QLabel;
     exeStatusLabel->setObjectName(u"muted"_s);
     form->addRow(QString(), exeStatusLabel);
-    chkCache = new QCheckBox(u"게임 실행 전에 썸네일 캐시 비우기"_s);
-    connect(chkCache, &QCheckBox::toggled, this, [this] { save(); });
-    form->addRow(QString(), chkCache);
-    auto* cacheInfo = new QLabel(u"게임이 CC 아이콘을 저장해 두는 파일(localthumbcache.package)입니다. CC를 지우거나 바꾼 뒤 "
-                                 u"게임 안에서 아이콘이 깨지거나 예전 모습으로 보일 때 켜두면, 게임이 아이콘을 새로 만듭니다. "
-                                 u"지운 파일은 휴지통으로 갑니다."_s);
+    auto* bCache = new QPushButton(u"썸네일 캐시 비우기"_s);
+    connect(bCache, &QPushButton::clicked, this, [this] { clearThumbcache(); });
+    auto* r3 = new QHBoxLayout;
+    r3->addWidget(bCache);
+    r3->addStretch(1);
+    form->addRow(u"썸네일 캐시"_s, r3);
+    auto* cacheInfo = new QLabel(u"CC 아이콘을 저장해둔 캐시 파일입니다. 아이콘이 깨진다면 사용해보세요."_s);
     cacheInfo->setObjectName(u"muted"_s);
     cacheInfo->setWordWrap(true);
     form->addRow(QString(), cacheInfo);
+    chkSeparate = new QCheckBox(u"제외 폴더 따로 표시"_s);
+    connect(chkSeparate, &QCheckBox::toggled, this, [this](bool on) {
+        if (on == cfg().separateExcluded)
+            return;
+        setConfig({{"separate_excluded"_L1, on}}, true);
+        if (excludeViewChanged)
+            excludeViewChanged();
+    });
+    bExcludes = new QPushButton;
+    connect(bExcludes, &QPushButton::clicked, this, [this] {
+        if (!editOrganizeExcludes(this))
+            return;
+        refreshPage();
+        if (excludeViewChanged)
+            excludeViewChanged();
+    });
+    auto* r4 = new QHBoxLayout;
+    r4->addWidget(chkSeparate);
+    r4->addSpacing(12);
+    r4->addWidget(bExcludes);
+    r4->addStretch(1);
+    form->addRow(u"제외 폴더 구분"_s, r4);
+    auto* sepInfo = new QLabel(u"자동 정리에서 제외한 폴더를 라이브러리에 개별적 항목으로 표시합니다."_s);
+    sepInfo->setObjectName(u"muted"_s);
+    sepInfo->setWordWrap(true);
+    form->addRow(QString(), sepInfo);
     theme = new QComboBox;
     theme->addItem(u"자동"_s, u"system"_s);
     theme->setToolTip(u"자동: 윈도우가 다크 모드면 다크, 라이트 모드면 라이트로 바뀝니다."_s);
@@ -1001,7 +1105,11 @@ void SettingsPage::refreshPage() {
     const Config& c = cfg();
     sims->setText(c.modsDir);
     exe->setText(c.gameExe);
-    chkCache->setChecked(c.clearThumbcacheOnLaunch);
+    chkSeparate->blockSignals(true);
+    chkSeparate->setChecked(c.separateExcluded);
+    chkSeparate->blockSignals(false);
+    const int nEx = int(c.organizeExclude.size());
+    bExcludes->setText(nEx ? u"제외 폴더 설정 (%1)…"_s.arg(nEx) : u"제외 폴더 설정…"_s);
     theme->blockSignals(true);
     theme->setCurrentIndex(qMax(0, theme->findData(cfg().theme)));
     theme->blockSignals(false);
@@ -1075,8 +1183,21 @@ void SettingsPage::autoExe() {
 }
 
 void SettingsPage::save() {
-    setConfig({{"game_exe"_L1, exe->text().trimmed()}, {"clear_thumbcache_on_launch"_L1, chkCache->isChecked()}}, true);
+    setConfig({{"game_exe"_L1, exe->text().trimmed()}}, true);
     exeStatus();
+}
+
+void SettingsPage::clearThumbcache() {
+    const QString title = u"썸네일 캐시 비우기"_s;
+    if (!gameClosedOrWarn(this, title))
+        return;
+    try {
+        const bool cleared = coreCall("launcher.clear_thumbcache", {{"sims"_L1, cfg().simsDir}}).toBool();
+        QMessageBox::information(this, title, cleared ? u"썸네일 캐시를 휴지통으로 보냈습니다.\n게임을 다음에 켜면 아이콘을 새로 만듭니다."_s
+                                                      : u"비울 썸네일 캐시가 없습니다."_s);
+    } catch (const CoreError& ex) {
+        QMessageBox::warning(this, title, u"썸네일 캐시를 비우지 못했습니다: "_s + ex.msg);
+    }
 }
 
 void SettingsPage::themePicked() {

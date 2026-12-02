@@ -3,9 +3,13 @@
 
 #include "common.h"
 
+// 자동 정리 제외 폴더를 고르는 창. 저장했으면 true (설정 파일에 저장된다).
+bool editOrganizeExcludes(QWidget* parent);
+
 class OrganizePage : public Page {
 public:
     std::function<void()> changed;
+    std::function<void()> excludesChanged;
     OrganizePage();
     void refreshPage() override;
 
@@ -17,12 +21,14 @@ private:
     void recat(int row, CategoryCombo* combo);
     void checkAll(bool on);
     void apply();
+    void editExcludes();
 
     QList<Plan> plans;
     QTableWidget* table;
     QList<QCheckBox*> checks;
     QLabel* summary;
     QPushButton* bApply;
+    QPushButton* bExclude;
 };
 
 class ResourceCfgPage : public Page {
@@ -117,6 +123,7 @@ public:
     std::function<void()> simsDirChanged;
     std::function<void(const QString&)> themeChanged;
     std::function<void()> changed;
+    std::function<void()> excludeViewChanged;
 
     SettingsPage();
     void refreshPage() override;
@@ -130,10 +137,12 @@ private:
     void autoExe();
     void save();
     void themePicked();
+    void clearThumbcache();
 
     QLineEdit *sims, *exe;
     QLabel *exeStatusLabel, *undoStatusLabel;
-    QCheckBox* chkCache;
+    QCheckBox* chkSeparate;
+    QPushButton* bExcludes;
     QComboBox* theme;
     QPushButton* bUndo;
 };

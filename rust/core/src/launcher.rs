@@ -7,13 +7,21 @@ use crate::pyos;
 
 pub fn launch(exe: &str, sims_dir: &str, clear_thumbcache: bool) -> Result<()> {
     if clear_thumbcache {
-        let cache = pyos::join(sims_dir, "localthumbcache.package");
-        if pyos::isfile(&cache) {
-            trash::delete(&cache)?;
-        }
+        clear_thumbcache_file(sims_dir)?;
     }
     Command::new(exe).current_dir(pyos::dirname(exe)).spawn()?;
     Ok(())
+}
+
+/// 게임의 썸네일 캐시(`localthumbcache.package`)를 휴지통으로 보낸다. 지웠으면 true, 파일이 없었으면 false.
+/// 게임은 다음 실행 때 이 파일을 새로 만든다.
+pub fn clear_thumbcache_file(sims_dir: &str) -> Result<bool> {
+    let cache = pyos::join(sims_dir, "localthumbcache.package");
+    if !pyos::isfile(&cache) {
+        return Ok(false);
+    }
+    trash::delete(&cache)?;
+    Ok(true)
 }
 
 /// 심즈 4 실행 파일 이름 (DirectX 11 / DirectX 9).

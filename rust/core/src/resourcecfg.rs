@@ -137,6 +137,38 @@ pub fn save(mods_dir: &str, cfg: &ResourceCfg) -> Result<Option<String>> {
     Ok(backup)
 }
 
+/// 자동 정리한 폴더를 게임이 제대로 읽는지 본다: 오버레이 폴더 규칙이 Mods 전체 규칙보다 우선순위가 높고,
+/// 두 규칙 모두 기본값 깊이 이상까지 읽어야 한다.
+pub fn fits_organize(cfg: &ResourceCfg, overrides_folder: &str) -> bool {
+    let want = ResourceCfg::default_cfg();
+    let depth = |folder: &str| want.rules.iter().find(|r| r.folder.eq_ignore_ascii_case(folder)).map_or(0, |r| r.depth);
+    let norm = |f: &str| f.replace('\\', "/").trim_matches('/').to_lowercase();
+    let root = cfg.rules.iter().filter(|r| r.folder.trim().is_empty()).max_by_key(|r| r.depth);
+    let ovr = cfg.rules.iter().filter(|r| norm(&r.folder) == norm(overrides_folder)).max_by_key(|r| r.depth);
+    match (root, ovr) {
+        (Some(root), Some(ovr)) => {
+            root.depth >= depth("") && ovr.depth >= depth("00_Overrides") && ovr.priority > root.priority
+        }
+        _ => false,
+    }
+}
+
+/// 자동 정리 뒤에 부른다. Resource.cfg 가 정리한 폴더를 제대로 읽지 못하면(파일이 없거나 오버레이 규칙이 없는 등)
+/// 프로그램 기본값으로 다시 쓴다. 규칙 말고 다른 줄(DirectoryFiles 등)은 그대로 둔다.
+/// 바꾸지 않았으면 None, 바꿨으면 Some(이전 파일 백업 경로. 원래 파일이 없었으면 None).
+pub fn ensure_for_organize(mods_dir: &str, overrides_folder: &str) -> Result<Option<Option<String>>> {
+    let (cfg, text) = load(mods_dir)?;
+    if !text.is_empty() && fits_organize(&cfg, overrides_folder) {
+        return Ok(None);
+    }
+    let mut new = ResourceCfg::default_cfg();
+    for r in new.rules.iter_mut().filter(|r| !r.folder.is_empty()) {
+        r.folder = overrides_folder.replace('\\', "/").trim_matches('/').to_string();
+    }
+    new.extra = cfg.extra;
+    Ok(Some(save(mods_dir, &new)?))
+}
+
 pub fn read_options(sims_dir: &str) -> Result<IndexMap<String, String>> {
     let p = pyos::join(sims_dir, "Options.ini");
     let mut out = IndexMap::new();
@@ -179,6 +211,30 @@ pub fn set_option(sims_dir: &str, key: &str, value: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn organize_fit() {
+        assert!(fits_organize(&ResourceCfg::default_cfg(), "00_Overrides"));
+        // 게임 기본 Resource.cfg 처럼 오버레이 규칙이 없으면 맞지 않는다.
+        let game = ResourceCfg::parse("Priority 500\nPackedFile *.package\nPackedFile *\\*.package\nPackedFile *\\*\\*.package\nPackedFile *\\*\\*\\*.package\nPackedFile *\\*\\*\\*\\*.package\n");
+        assert!(!fits_organize(&game, "00_Overrides"));
+        // 1단계만 읽는 옛 설정도 맞지 않는다.
+        let shallow = ResourceCfg::parse("Priority 1000\nPackedFile 00_Overrides\\*.package\nPackedFile 00_Overrides\\*\\*.package\n\nPriority 500\nPackedFile *.package\nPackedFile *\\*.package\n");
+        assert!(!fits_organize(&shallow, "00_Overrides"));
+
+        let dir = std::env::temp_dir().join(format!("s4ccm_rc_test_{}", std::process::id()));
+        let mods = dir.join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let mods = mods.to_string_lossy().to_string();
+        std::fs::write(cfg_path(&mods), "Priority 500\nPackedFile *.package\nDirectoryFiles Tray autoupdate\n").unwrap();
+        let backup = ensure_for_organize(&mods, "00_Overrides").unwrap();
+        assert!(matches!(backup, Some(Some(_))));
+        let (after, _) = load(&mods).unwrap();
+        assert_eq!(after.rules, ResourceCfg::default_cfg().rules);
+        assert_eq!(after.extra, vec![(500, "DirectoryFiles Tray autoupdate".to_string())]);
+        assert_eq!(ensure_for_organize(&mods, "00_Overrides").unwrap(), None);   // 이미 맞으면 그대로
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn roundtrip() {

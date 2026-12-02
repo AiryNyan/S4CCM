@@ -320,8 +320,10 @@ impl Library {
                     let pkgs = |files: &[String], claimed: &HashSet<String>| -> Vec<(String, &'static str)> {
                         files.iter().filter(|f| is_package(f) && !claimed.contains(*f)).map(|f| (rel(f), status)).collect()
                     };
+                    // 자동 정리가 여러 스크립트 모드를 모아 두는 폴더는 통째로 한 모드로 보지 않고 안의 모드별로 나눈다.
+                    let shared_scripts_dir = name.eq_ignore_ascii_case(cats::SCRIPT_FOLDER);
                     match script_depth {
-                        Some(depth) if is_own_folder(&files) => {
+                        Some(depth) if !shared_scripts_dir && is_own_folder(&files) => {
                             let warn = if depth <= 1 { None } else { Some(DEEP_SCRIPT_WARNING) };
                             units.push((rel(&path), status, files.iter().map(|f| rel(f)).collect(), warn));
                         }
@@ -761,7 +763,8 @@ impl Library {
         Ok(moves.len())
     }
 
-    /// 분류에 맞는 폴더로 옮길 계획. `items` 가 없으면 전체.
+    /// 분류에 맞는 폴더로 옮길 계획 (자동 정리). `items` 가 없으면 전체.
+    /// 사용자가 직접 분류를 정한 CC는 이미 분류된 것으로 보고 넣지 않는다.
     pub fn organize_plan(&self, items: Option<&[Item]>) -> Result<Vec<MovePlan>> {
         let owned;
         let items = match items {
@@ -771,9 +774,20 @@ impl Library {
                 &owned
             }
         };
+        Ok(self.plan_moves(items, true))
+    }
+
+    /// 분류 폴더로 옮길 계획. `skip_user_set` 이면 직접 분류를 정한 CC는 뺀다.
+    fn plan_moves(&self, items: &[Item], skip_user_set: bool) -> Vec<MovePlan> {
         let mut plans = Vec::new();
+        let config = self.config.read().clone();
         for it in items {
-            if it.status != "active" {
+            if it.status != "active" || config.organize_excluded(&it.rel_path) {
+                continue;
+            }
+            // 사용자가 직접 분류를 정한 CC는 이미 분류된 것으로 본다 (자동 정리가 옮기지 않는다).
+            // 자동 정리 화면에서 분류를 고친 줄은 그 화면이 이동 위치를 직접 넘기므로 그대로 옮겨진다.
+            if skip_user_set && it.kind == "package" && it.user_set {
                 continue;
             }
             if it.kind == "script" {
@@ -793,7 +807,7 @@ impl Library {
             }
             plans.push(MovePlan { item: it.clone(), target_rel: format!("{target_dir}/{file}") });
         }
-        Ok(plans)
+        plans
     }
 
     fn script_plan(&self, it: &Item) -> Option<MovePlan> {
@@ -838,7 +852,8 @@ impl Library {
         item.category = category.to_string();
         item.user_set = true;
         if move_file && item.kind == "package" && item.status == "active" {
-            let mut plans = self.organize_plan(Some(std::slice::from_ref(item)))?;
+            // 사용자가 고른 분류 폴더로 바로 옮긴다 (제외 폴더 안이면 그대로 둔다).
+            let mut plans = self.plan_moves(std::slice::from_ref(item), false);
             if !plans.is_empty() {
                 self.apply_moves(&mut plans, &format!("분류 변경: {}", item.name), None)?;
                 item.rel_path = plans[0].item.rel_path.clone();

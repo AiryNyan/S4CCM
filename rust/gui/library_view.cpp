@@ -96,10 +96,11 @@ ItemFilter::ItemFilter() {
     setSortRole(Qt::UserRole);
 }
 
-void ItemFilter::setScope(const QString& group, const QString& category, const QString& status) {
+void ItemFilter::setScope(const QString& group, const QString& category, const QString& status, const QString& folder) {
     group_ = group;
     category_ = category;
     status_ = status;
+    folder_ = folder;
     invalidateFilter();
 }
 
@@ -116,6 +117,12 @@ bool ItemFilter::filterAcceptsRow(int row, const QModelIndex&) const {
     } else if (!status_.isEmpty() && it.status != status_) {
         return false;
     }
+    // 따로 보여 주는 제외 폴더의 CC는 분류 항목에서 빼고 그 폴더 항목에만 보인다 (전체에는 보인다).
+    const QString sep = separatedFolderOf(it.relPath);
+    if (!folder_.isEmpty() && sep.compare(folder_, Qt::CaseInsensitive) != 0)
+        return false;
+    if ((!category_.isEmpty() || !group_.isEmpty()) && !sep.isEmpty())
+        return false;
     if (!category_.isEmpty() && it.category != category_)
         return false;
     if (!group_.isEmpty() && cats::groupOf(it.category) != group_)
@@ -620,6 +627,7 @@ void DetailPanel::categoryChanged() {
             cat->setCurrentIndex(-1);
         return;
     }
+    // 분류를 바꾸면 파일도 그 분류 폴더로 옮긴다. 직접 정한 분류는 자동 정리가 다시 건드리지 않는다.
     for (const auto& it : items)
         if (it->kind == u"package"_s && it->category != key)
             fillItem(*it, coreCall("lib.set_category", {{"id"_L1, it->id}, {"key"_L1, key}}).toObject());
@@ -862,8 +870,8 @@ void LibraryPage::selectionChanged() {
     detail->showItems(selected());
 }
 
-void LibraryPage::setScope(const QString& title, const QString& group, const QString& category, const QString& status) {
-    proxy->setScope(group, category, status);
+void LibraryPage::setScope(const QString& title, const QString& group, const QString& category, const QString& status, const QString& folder) {
+    proxy->setScope(group, category, status, folder);
     header->setText(u"%1  (%2)"_s.arg(title).arg(proxy->rowCount()));
     currentView()->clearSelection();
     title_ = title;

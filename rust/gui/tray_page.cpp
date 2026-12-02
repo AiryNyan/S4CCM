@@ -608,7 +608,11 @@ TrayEntryPtr TrayPage::saveCopy() {
     if (!e || !pending.contains(e->key) || pending.value(e->key).empty())
         return nullptr;
     const Pending pend = pending.value(e->key);
-    const QString newName = !pend.name.isEmpty() ? pend.name : e->name;
+    // 사본은 이름 뒤에 (수정본)을 붙여 원본과 구분한다 (사본의 사본에는 다시 붙이지 않는다).
+    static const QString kEdited = u" (수정본)"_s;
+    QString newName = !pend.name.isEmpty() ? pend.name : e->name;
+    if (!newName.trimmed().isEmpty() && !newName.endsWith(kEdited.trimmed()))
+        newName = newName.trimmed() + kEdited;
     QJsonObject args{{"key"_L1, e->key}, {"tray_dir"_L1, trayDir()},
                      {"name"_L1, newName != e->name ? newName : QString()}, {"clean"_L1, pend.clean}};
     if (!pend.thumb.isEmpty())

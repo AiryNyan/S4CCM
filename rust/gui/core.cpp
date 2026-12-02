@@ -123,6 +123,10 @@ static void readConfig(const QJsonObject& o) {
     c.modsDir = o["mods_dir"_L1].toString();
     c.clearThumbcacheOnLaunch = o["clear_thumbcache_on_launch"_L1].toBool();
     c.thumbSize = o["thumb_size"_L1].toInt(128);
+    c.separateExcluded = o["separate_excluded"_L1].toBool();
+    c.organizeExclude.clear();
+    for (const auto& v : o["organize_exclude"_L1].toArray())
+        c.organizeExclude << v.toString();
 }
 
 static QStringList strings(const QJsonValue& v) {
@@ -160,6 +164,17 @@ void coreInit() {
 
 void setConfig(const QJsonObject& values, bool save) {
     readConfig(coreCall("config.set", {{"values"_L1, values}, {"save"_L1, save}}).toObject());
+}
+
+QString separatedFolderOf(const QString& relPath) {
+    const Config& c = cfg();
+    if (!c.separateExcluded || !relPath.startsWith(u"Mods/"_s, Qt::CaseInsensitive))
+        return {};
+    const QString inner = relPath.mid(5);
+    for (const QString& f : c.organizeExclude)
+        if (inner.compare(f, Qt::CaseInsensitive) == 0 || inner.startsWith(f + u'/', Qt::CaseInsensitive))
+            return f;
+    return {};
 }
 
 QString libAbs(const QString& rel) {

@@ -2,7 +2,7 @@
 
     python build.py            # rust/dist/S4CCM 에 실행 파일과 필요한 DLL 을 모은다
     python build.py --clean    # C++ 오브젝트를 지우고 처음부터
-    python build.py --release  # 위에 더해 rust/release 에 포터블 zip 과 설치 파일을 만든다 (Inno Setup 6 필요)
+    python build.py --release  # 위에 더해 rust/release 에 포터블 zip, 설치 파일, 설치 파일 zip 을 만든다 (Inno Setup 6 필요)
 
 필요한 것: Rust(cargo), llvm-mingw, Qt 6 (llvm-mingw 빌드). 경로는 아래 환경 변수로 바꿀 수 있다.
 """
@@ -149,6 +149,15 @@ def release():
          os.path.join(HERE, "installer.iss")])
     setup = os.path.join(RELEASE, f"S4CCM_Setup_v{ver}.exe")
     print(f"설치 파일: {setup} ({os.path.getsize(setup) / 1048576:.1f} MB)")
+    # 고정 다운로드 링크(releases/latest/download/S4CCM_Setup.zip)용. 안의 exe 는 버전이 붙은 이름 그대로.
+    # 자동 업데이트는 버전이 붙은 exe 를 찾으므로 릴리스에는 exe 도 같이 올린다.
+    # 설치 파일은 이미 압축돼 있어 다시 압축하지 않고 담기만 한다.
+    szip = os.path.join(RELEASE, "S4CCM_Setup.zip")
+    if os.path.exists(szip):
+        os.remove(szip)
+    with zipfile.ZipFile(szip, "w", zipfile.ZIP_STORED) as z:
+        z.write(setup, os.path.basename(setup))
+    print(f"설치 파일 zip: {szip} ({os.path.getsize(szip) / 1048576:.1f} MB)")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 [package]
 name = "s4ccm-core"
-version = "1.5.0"
+version = "1.5.2"
 edition = "2021"
 
 [lib]

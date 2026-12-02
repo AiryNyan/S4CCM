@@ -24,14 +24,15 @@ class ItemFilter : public QSortFilterProxyModel {
 public:
     ItemFilter();
     // 빈 문자열은 Python 의 None.
-    void setScope(const QString& group, const QString& category, const QString& status);
+    // folder: 따로 보여 주는 제외 폴더 항목이면 그 폴더 (Mods 기준).
+    void setScope(const QString& group, const QString& category, const QString& status, const QString& folder = {});
     void setText(const QString& text);
 
 protected:
     bool filterAcceptsRow(int row, const QModelIndex& parent) const override;
 
 private:
-    QString group_, category_, status_ = INSTALLED, text_;
+    QString group_, category_, status_ = INSTALLED, folder_, text_;
 };
 
 class GridDelegate : public QStyledItemDelegate {
@@ -128,7 +129,7 @@ public:
     void zoom(int steps);
     void setViewMode(const QString& mode);
     QList<ItemPtr> selected() const;
-    void setScope(const QString& title, const QString& group, const QString& category, const QString& status);
+    void setScope(const QString& title, const QString& group, const QString& category, const QString& status, const QString& folder = {});
     void setSearch(const QString& text);
     void reload();
 

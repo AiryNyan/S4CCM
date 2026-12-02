@@ -49,6 +49,7 @@ MainWindow::MainWindow() {
     library->countsChanged = [this] { updateCounts(); };
     organize = new OrganizePage;
     organize->changed = [this] { library->reload(); };
+    organize->excludesChanged = [this] { libraryLayoutChanged(); };
     cfgpage = new ResourceCfgPage;
     bisect = new BisectPage;
     bisect->changed = [this] { library->reload(); };
@@ -68,6 +69,7 @@ MainWindow::MainWindow() {
             themeChanged(cfg().theme);
     });
     settings->changed = [this] { library->reload(); };
+    settings->excludeViewChanged = [this] { libraryLayoutChanged(); };
     pages = new QStackedWidget;
     const QList<std::pair<QString, Page*>> order = {
         {u"library"_s, library}, {u"organize"_s, organize}, {u"cfg"_s, cfgpage}, {u"bisect"_s, bisect},
@@ -208,6 +210,12 @@ void MainWindow::buildSidebar() {
             for (const auto& c : subs)
                 add(gi, c.label, scope({}, c.key, INSTALLED));
     }
+    if (cfg().separateExcluded)   // 자동 정리 제외 폴더를 폴더 이름으로 따로 (비활성 바로 위)
+        for (const QString& f : cfg().organizeExclude) {
+            Side s = scope({}, {}, INSTALLED);
+            s.folder = f;
+            add(libRoot, f, s);
+        }
     add(libRoot, u"비활성"_s, scope({}, {}, u"disabled"_s));
     add(libRoot, u"충돌 테스트로 잠시 뺀 것"_s, scope({}, {}, u"quarantine"_s));
     libRoot->setExpanded(true);
@@ -223,6 +231,13 @@ void MainWindow::buildSidebar() {
     tools->setExpanded(true);
     all->setSelected(true);
     paintSidebar();
+}
+
+// 제외 폴더 목록이나 '예외 폴더 구분' 설정이 바뀌면 사이드바를 다시 만들고 전체 목록으로 돌아간다.
+void MainWindow::libraryLayoutChanged() {
+    buildSidebar();
+    library->setScope(u"전체"_s, QString(), QString(), INSTALLED);
+    library->reload();
 }
 
 void MainWindow::paintSidebar() {
@@ -242,16 +257,21 @@ void MainWindow::themeChanged(const QString& theme) {
 void MainWindow::updateCounts() {
     const QList<ItemPtr>& items = library->model->items;
     QHash<QString, int> counts;
-    auto keyOf = [](const QString& group, const QString& category, const QString& status) {
-        return group + u'\x01' + category + u'\x01' + status;
+    auto keyOf = [](const QString& group, const QString& category, const QString& status, const QString& folder = {}) {
+        return group + u'\x01' + category + u'\x01' + status + u'\x01' + folder.toLower();
     };
     int active = 0, unsorted = 0, scripts = 0, off = 0, testing = 0;
     for (const ItemPtr& it : items) {
         QStringList statuses{it->status};
         if (it->status == u"active"_s || it->status == u"disabled"_s)
             statuses << INSTALLED;
+        const QString sep = separatedFolderOf(it->relPath);
         for (const QString& st : statuses) {
             ++counts[keyOf({}, {}, st)];
+            if (!sep.isEmpty()) {   // 따로 보여 주는 폴더의 CC는 분류 항목에 세지 않는다
+                ++counts[keyOf({}, {}, st, sep)];
+                continue;
+            }
             ++counts[keyOf(cats::groupOf(it->category), {}, st)];
             ++counts[keyOf({}, it->category, st)];
         }
@@ -270,8 +290,8 @@ void MainWindow::updateCounts() {
     for (const Side& s : sideItems) {
         if (s.type != u"scope"_s)
             continue;
-        const int n = counts.value(keyOf(s.group, s.category, s.status), 0);
-        const bool isAll = s.status == INSTALLED && s.group.isEmpty() && s.category.isEmpty();
+        const int n = counts.value(keyOf(s.group, s.category, s.status, s.folder), 0);
+        const bool isAll = s.status == INSTALLED && s.group.isEmpty() && s.category.isEmpty() && s.folder.isEmpty();
         s.item->setText(1, (n || isAll) ? QString::number(n) : QString());
         if (!s.category.isEmpty() || s.status == u"quarantine"_s)
             s.item->setHidden(n == 0);
@@ -290,7 +310,7 @@ void MainWindow::sidebarClicked(QTreeWidgetItem* wi) {
     if (s.type == u"scope"_s) {
         if (!goTo(u"library"_s))
             return;
-        library->setScope(wi->text(0), s.group, s.category, s.status);
+        library->setScope(wi->text(0), s.group, s.category, s.status, s.folder);
     } else if (s.type == u"page"_s) {
         goTo(s.page);
     }
@@ -617,6 +637,21 @@ void MainWindow::selfTest(const QString& dir) {
             shot(u"tray_selected"_s);
         }
     }
+    // 따로 보여 주는 제외 폴더가 있으면 그 항목과, 같은 분류(헤어)에서 빠졌는지도 찍는다.
+    for (const Side& s : sideItems)
+        if (!s.folder.isEmpty()) {
+            sidebarClicked(s.item);
+            sidebar->setCurrentItem(s.item);
+            shot(u"excluded_folder"_s);
+            break;
+        }
+    for (const Side& s : sideItems)
+        if (s.category == u"cas.hair"_s) {
+            sidebarClicked(s.item);
+            sidebar->setCurrentItem(s.item);
+            shot(u"hair_scope"_s);
+            break;
+        }
     QApplication::quit();
 }
 
