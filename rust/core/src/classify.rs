@@ -224,19 +224,105 @@ pub fn classify_failed(ex: &DbpfError) -> Classification {
     c
 }
 
-/// 파일 이름으로 바로 정하는 수동 규칙: (이름 앞부분, 분류, 판정 근거).
-/// 이름 앞의 `!`, `_` 같은 기호는 무시하고 대소문자도 가리지 않는다.
-const MANUAL_RULES: &[(&str, &str, &str)] = &[
-    // 한글화 모드: 게임 문자열을 덮어써야 하므로 오버레이에 둔다.
-    ("wamtik", "overrides", "한글화 모드 (WAMTIK)"),
+/// 이름과 리소스 구성만 보고 정하는 특별 규칙이 바뀌면 올린다 (이미 스캔한 파일도 다시 판정한다).
+pub const RULES_VERSION: i64 = 2;
+
+const T_STBL: u32 = 0x220557DA;
+/// 문자열표 인스턴스 맨 앞 바이트의 언어 번호: 한국어.
+const LANG_KOREAN: u64 = 0x0D;
+
+/// 이름을 단어로 자른다: 기호·공백과 소문자→대문자 경계에서 끊고 소문자로 바꾼다.
+fn name_words(name: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for ch in name.chars() {
+        if !ch.is_alphanumeric() {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if ch.is_uppercase() && prev_lower && !cur.is_empty() {
+            words.push(std::mem::take(&mut cur));
+        }
+        prev_lower = ch.is_lowercase();
+        cur.extend(ch.to_lowercase());
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+fn is_cc_type(t: u32) -> bool {
+    matches!(t, T_CASP | T_OBJD | T_COBJ | T_TONE | T_SMOD | T_CPRE) || T_BUILD.iter().any(|(b, _)| *b == t)
+}
+
+/// 제작자 안내나 모드 내용을 보고 직접 정한 오버레이 모드: (이름 앞부분, 판정 근거).
+/// 이름은 대소문자를 무시하고 글자·숫자만 남겨 비교한다 (`[PonY] No more random` → `ponynomorerandom`).
+const MANUAL_OVERRIDES: &[(&str, &str)] = &[
+    // 게임 문자열과 다른 CC 의 문자열을 한국어로 덮어쓴다.
+    ("wamtik", "한글화 모드 (WAMTIK)"),
+    // 게임 글꼴을 바꾸는 한글 폰트.
+    ("suitefont", "폰트 교체 (suitefont)"),
+    // 게임 기본 피어싱이 무작위로 붙지 않게 원본 CAS 파츠를 덮어쓴다.
+    ("ponynomorerandom", "게임 기본 CAS 덮어쓰기 (PonY)"),
+    // 게임 텍스처·월드·계절 튜닝을 고치는 그래픽·계절 수정 모음.
+    ("lunarbritney", "그래픽·계절 수정 (LunarBritney)"),
+    // 게임 무작위 이름 목록을 한국어 이름으로 바꾼다.
+    ("friedgilrandomnamekorean", "한글 이름 번역 (FriedGil)"),
 ];
 
-fn manual_rule(name: &str) -> Option<(&'static str, &'static str)> {
-    let bare = name.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-    MANUAL_RULES.iter().find(|(prefix, _, _)| bare.starts_with(prefix)).map(|(_, cat, why)| (*cat, *why))
+/// 파일 이름·리소스 구성만으로 오버레이로 보내는 규칙. (분류, 판정 근거, 확신도)
+/// - 직접 정한 오버레이 모드 (MANUAL_OVERRIDES)
+/// - 리소스 80% 이상이 한국어 문자열표인 한글화 모드
+/// - 이름에 한국어 단어와 번역 단어가 함께 있고 CAS·오브젝트·건축 리소스가 없는 한글화 모드
+/// - 이름에 override / default replacement / 오버레이 / 오버라이드 가 있는 기본 대체 CC
+pub fn special_rule(name: &str, entries: &[crate::dbpf::IndexEntry]) -> Option<(&'static str, String, f64)> {
+    let lower = name.to_lowercase();
+    let key: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
+    if let Some((_, why)) = MANUAL_OVERRIDES.iter().find(|(prefix, _)| key.starts_with(prefix)) {
+        return Some(("overrides", why.to_string(), 1.0));
+    }
+    let n = entries.len();
+    let korean = entries.iter().filter(|e| e.type_ == T_STBL && e.instance >> 56 == LANG_KOREAN).count();
+    if n > 0 && korean * 10 >= n * 8 {
+        return Some(("overrides", format!("한글화 모드 (한국어 문자열표 {korean}개)"), 1.0));
+    }
+    let words = name_words(name);
+    let has = |w: &[&str]| words.iter().any(|x| w.contains(&x.as_str()));
+    let pair = |a: &str, b: &[&str]| words.windows(2).any(|p| p[0] == a && b.contains(&p[1].as_str()));
+    let korean_word = has(&["kor", "kr"]) || pair("ko", &["kr"]) || lower.contains("한글") || lower.contains("한국어");
+    let translate_word = has(&["translation", "translations", "translate", "translated", "localization", "localisation"])
+        || ["번역", "한글화", "패치"].iter().any(|w| lower.contains(w));
+    if korean_word && translate_word && !entries.iter().any(|e| is_cc_type(e.type_)) {
+        return Some(("overrides", "한글화 모드 (이름)".into(), 0.9));
+    }
+    let replacement = ["replacement", "replacements"];
+    if has(&["override", "overrides", "defaultreplacement", "defaultreplacements"])
+        || pair("default", &replacement)
+        || lower.contains("오버레이")
+        || lower.contains("오버라이드")
+    {
+        return Some(("overrides", "오버레이 (파일 이름)".into(), 0.95));
+    }
+    None
 }
 
 pub fn classify_open(pk: &mut Package) -> Classification {
+    let mut c = classify_content(pk);
+    let name = pyos::splitext(&pyos::basename(&pk.path)).0;
+    if let Some((cat, why, conf)) = special_rule(&name, &pk.entries) {
+        c.category = cat.to_string();
+        c.reason = why;
+        c.confidence = conf;
+    }
+    c
+}
+
+fn classify_content(pk: &mut Package) -> Classification {
     let name = pyos::splitext(&pyos::basename(&pk.path)).0;
     let mut types: HashMap<u32, usize> = HashMap::new();
     for e in &pk.entries {
@@ -244,9 +330,6 @@ pub fn classify_open(pk: &mut Package) -> Classification {
     }
     let count = |t: u32| types.get(&t).copied().unwrap_or(0);
     let n_entries = pk.entries.len();
-    if let Some((cat, why)) = manual_rule(&name) {
-        return Classification::new(cat, 1.0, why, n_entries);
-    }
     let mut result = Classification::new(cats::UNSORTED, 0.0, "알 수 없는 구성", n_entries);
 
     if count(T_CASP) > 0 {
@@ -324,4 +407,50 @@ pub fn classify_open(pk: &mut Package) -> Classification {
         return Classification::new("tuning", 0.8, "튜닝 XML / SimData", n_entries);
     }
     result
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+    use crate::dbpf::IndexEntry as Entry;
+
+    fn ent(type_: u32, instance: u64) -> Entry {
+        Entry { type_, group: 0, instance, offset: 0, file_size: 0, mem_size: 0, compression: 0 }
+    }
+
+    #[test]
+    fn special_rules() {
+        let stbl_ko: Vec<Entry> = (0..9).map(|i| ent(T_STBL, (0x0D << 56) | i)).chain([ent(0x0333406C, 1)]).collect();
+        let tuning = vec![ent(0x0333406C, 1), ent(T_SIMDATA, 2)];
+        let cas = vec![ent(T_CASP, 1), ent(0x3453CF95, 2)];
+        let cat = |n: &str, e: &[Entry]| special_rule(n, e).map(|r| r.0);
+        assert_eq!(cat("!WAMTIK-V97.8R-FF", &[]), Some("overrides"));
+        assert_eq!(cat("아무 이름", &stbl_ko), Some("overrides"));
+        // 여러 언어 문자열표를 고루 가진 일반 모드는 아니다
+        let multi: Vec<Entry> = (0..18u64).map(|l| ent(T_STBL, l << 56)).collect();
+        assert_eq!(cat("LSB_Cheat_ModifyCareerOutfit", &multi), None);
+        assert_eq!(cat("MCCC_KOR_Translation", &tuning), Some("overrides"));
+        assert_eq!(cat("WW-ko_KR-translation", &tuning), Some("overrides"));
+        assert_eq!(cat("Some Mod 한글화", &tuning), Some("overrides"));
+        // korean 은 한국어 단어로 보지 않는다 (FriedGil 은 직접 정한 규칙으로 잡는다)
+        assert_eq!(cat("Other_Random_Name_Korean_Translation", &tuning), None);
+        assert_eq!(cat("FriedGil_Random_Name_Korean_Translation", &tuning), Some("overrides"));
+        // 직접 정한 오버레이 모드
+        assert_eq!(cat("suitefont_v3.2", &[]), Some("overrides"));
+        assert_eq!(cat("[PonY] No more random cow nose piercing", &cas), Some("overrides"));
+        assert_eq!(cat("LunarBritney_SeasonsFix_ASSETS_CORE", &[]), Some("overrides"));
+        assert_eq!(cat("Pony_Hair", &cas), None);
+        // 한국어 단어만 있고 번역 단어가 없으면 아니다
+        assert_eq!(cat("KOR_food_mod", &tuning), None);
+        // CAS 는 한글화로 보지 않는다
+        assert_eq!(cat("Kor_Translation_Hair", &cas), None);
+        assert_eq!(cat("Korra_Hair_Translation", &tuning), None);
+        // 오버레이 이름
+        assert_eq!(cat("LunarBritney_Override_Sky", &cas), Some("overrides"));
+        assert_eq!(cat("EyeDefaultReplacement", &cas), Some("overrides"));
+        assert_eq!(cat("eyes default replacements v2", &cas), Some("overrides"));
+        assert_eq!(cat("눈 오버레이", &cas), Some("overrides"));
+        assert_eq!(cat("Overridden_hair", &cas), None);
+        assert_eq!(cat("Default Hair", &cas), None);
+    }
 }

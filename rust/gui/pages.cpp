@@ -101,7 +101,10 @@ void OrganizePage::refreshPage() {
             table->setItem(r, 2, new QTableWidgetItem(cats::label(cats::SCRIPT_MOD)));
         }
         const QString cur = rsplitHead(p.item->relPath);
-        table->setItem(r, 3, new QTableWidgetItem(u"%1  →  %2"_s.arg(cur, rsplitHead(p.targetRel))));
+        // 스크립트는 제자리이고 떨어진 설정 파일만 옆으로 옮기는 줄.
+        const bool cfgOnly = p.targetRel == p.item->relPath;
+        table->setItem(r, 3, new QTableWidgetItem(cfgOnly ? u"%1  (설정 파일만 이 폴더로)"_s.arg(cur)
+                                                          : u"%1  →  %2"_s.arg(cur, rsplitHead(p.targetRel))));
         auto* reason = new QTableWidgetItem(p.item->reason);
         if (p.item->confidence < 0.6 && !p.item->userSet) {
             reason->setForeground(QColor(tok("warn")));
@@ -228,7 +231,17 @@ void OrganizePage::apply() {
         return;
     if (!gameClosedOrWarn(this, u"자동 정리"_s))
         return;
-    if (!confirm(this, u"자동 정리"_s, u"CC %1개를 분류 폴더로 옮길까요?\n(설정의 '자동 정리 되돌리기'로 원래대로 돌릴 수 있습니다)"_s.arg(chosen.size())))
+    // 정리 뒤 Resource.cfg 를 다시 쓰게 되면 미리 알린다.
+    bool rcWillChange = false;
+    try {
+        rcWillChange = coreCall("rc.needs_organize_change").toBool();
+    } catch (const CoreError&) {
+    }
+    QString ask = u"CC %1개를 분류 폴더로 옮길까요?\n(설정의 '자동 정리 되돌리기'로 원래대로 돌릴 수 있습니다)"_s.arg(chosen.size());
+    if (rcWillChange)
+        ask += u"\n\n⚠ 정리 후 Resource.cfg를 자동 정리 기준으로 바꿉니다.\n"
+               u"기존 파일은 S4CCM_Backups 폴더에 백업되며, 자동 정리 되돌리기로는 돌아가지 않습니다."_s;
+    if (!confirm(this, u"자동 정리"_s, ask))
         return;
     const QString label = u"%1 (%2개)"_s.arg(core().organizeLabel).arg(chosen.size());
     int n = 0;
@@ -243,10 +256,23 @@ void OrganizePage::apply() {
         QMessageBox::warning(this, u"자동 정리"_s, u"정리 중 오류: "_s + ex.msg);
         n = 0;
     }
+    // 정리한 폴더(특히 00_Overrides)를 게임이 읽도록 Resource.cfg를 프로그램 기본값으로 맞춘다 (맞으면 그대로).
+    QString rcNote;
+    try {
+        const QJsonObject rc = coreCall("rc.ensure_for_organize").toObject();
+        if (rc["changed"_L1].toBool()) {
+            rcNote = u"\n\nResource.cfg를 자동 정리 기준으로 맞췄습니다."_s;
+            const QString backup = rc["backup"_L1].toString();
+            if (!backup.isEmpty())
+                rcNote += u"\n기존 파일: S4CCM_Backups\\"_s + QFileInfo(backup).fileName();
+        }
+    } catch (const CoreError& ex) {
+        rcNote = u"\n\nResource.cfg를 맞추지 못했습니다: "_s + ex.msg + u"\n도구 › Resource.cfg에서 [기본값으로] → [저장]을 눌러 주세요."_s;
+    }
     if (changed)
         changed();
     refreshPage();
-    QMessageBox::information(this, u"자동 정리"_s, u"%1개 파일을 옮겼습니다."_s.arg(n));
+    QMessageBox::information(this, u"자동 정리"_s, u"%1개 파일을 옮겼습니다."_s.arg(n) + rcNote);
 }
 
 // ---------------------------------------------------------------- ResourceCfgPage

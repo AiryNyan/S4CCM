@@ -16,7 +16,7 @@ static const QString ADD_FILTER =
     u"*.room *.hhi *.sgi *.bpi *.rmi);;모든 파일 (*)"_s;
 
 MainWindow::MainWindow() {
-    setWindowTitle(u"S4CCM"_s);
+    setWindowTitle(core().version.isEmpty() ? u"S4CCM"_s : u"S4CCM - %1"_s.arg(core().version));
     resize(1400, 860);
     setAcceptDrops(true);
     lastScan_.start();

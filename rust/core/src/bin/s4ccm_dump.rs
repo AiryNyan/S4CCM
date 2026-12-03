@@ -345,6 +345,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             json!({"key": r.key, "cleared": r.cleared, "thumbs": r.thumbs,
                    "files": r.files.iter().map(|f| pyos::basename(f)).collect::<Vec<_>>()})
         }
+        "organize" => {
+            // 오버레이 폴더 모으기 + Resource.cfg 맞춤 + 되돌리기를 한 번에 시험한다.
+            let sims = args[1].clone();
+            let mut config = Config::default();
+            config.sims_dir = sims.clone();
+            let lib = Library::new(config)?;
+            let mods = pyos::join(&sims, "Mods");
+            lib.scan(None)?;
+            let items: Vec<Value> = lib.items()?.iter().map(|i| json!([i.rel_path, i.category, i.reason, i.members])).collect();
+            let dirs = lib.override_dirs();
+            let mut plans = lib.organize_plan(None)?;
+            let plan: Vec<Value> = plans.iter().map(|p| json!([p.item.rel_path, p.target_rel])).collect();
+            let n = lib.apply_moves(&mut plans, library::ORGANIZE_LABEL, None)?;
+            let rc = resourcecfg::ensure_for_organize(&mods, &lib.folder_for("overrides"))?;
+            let cfg_after = std::fs::read_to_string(resourcecfg::cfg_path(&mods)).unwrap_or_default();
+            lib.scan(None)?;
+            let files_after: Vec<String> = pyos::walk(&mods).iter()
+                .flat_map(|w| w.filenames.iter().map(|n| pyos::relpath(&pyos::join(&w.dirpath, n), &mods).replace('\\', "/")).collect::<Vec<_>>())
+                .collect();
+            let plan_after: Vec<Value> = lib.organize_plan(None)?.iter().map(|p| json!([p.item.rel_path, p.target_rel])).collect();
+            let cats_after: Vec<Value> = lib.items()?.iter().map(|i| json!([i.rel_path, i.category])).collect();
+            let undone = lib.undo_organize(None)?;
+            lib.scan(None)?;
+            let after_undo: Vec<String> = pyos::walk(&mods).iter()
+                .flat_map(|w| w.filenames.iter().map(|n| pyos::relpath(&pyos::join(&w.dirpath, n), &mods).replace('\\', "/")).collect::<Vec<_>>())
+                .collect();
+            let members: Vec<Value> = lib.items()?.iter().filter(|i| i.kind == "script").map(|i| json!([i.rel_path, i.members])).collect();
+            json!({"items": items, "override_dirs": dirs, "plan": plan, "moved": n, "rc": format!("{rc:?}"),
+                   "cfg_after": cfg_after, "plan_after": plan_after, "cats_after": cats_after, "files_after": files_after, "undone": undone, "after_undo": after_undo, "members": members})
+        }
         "ops" => {
             // 파일을 실제로 옮기는 기능들을 정해진 순서로 실행하고 단계별 결과를 남긴다.
             let sims = args[1].clone();

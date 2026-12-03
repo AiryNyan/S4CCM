@@ -24,7 +24,19 @@ use crate::thumbs::{self, ThumbCache, THUMB_EXT};
 
 pub const ROOTS: [(&str, &str); 3] = [("Mods", "active"), (DISABLED_DIR, "disabled"), (QUARANTINE_DIR, "quarantine")];
 pub const IMAGE_EXT: [&str; 5] = [".png", ".jpg", ".jpeg", ".webp", ".bmp"];
-const LEGACY_OVERRIDE_DIRS: [&str; 2] = ["overrides", "00_overrides"];
+/// 오버레이 폴더로 보는 이름 (대소문자·공백·기호·앞 숫자를 뗀 뒤 비교).
+const OVERRIDE_DIR_NAMES: [&str; 5] = ["overrides", "override", "defaultreplacements", "defaultreplacement", "dr"];
+
+/// 폴더 이름이 오버레이 폴더 이름인지: `00_Overrides`, `!Overrides`, `Default Replacements`, `DR` 등.
+pub fn is_override_dir_name(name: &str) -> bool {
+    let key: String = name
+        .trim_start_matches(|c: char| !c.is_alphabetic())
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    OVERRIDE_DIR_NAMES.contains(&key.as_str())
+}
 pub const ORGANIZE_LABEL: &str = "자동 정리";
 const DEEP_SCRIPT_WARNING: &str = ".ts4script가 Mods 기준 2단계 이상 깊어 게임이 읽지 못합니다.";
 
@@ -126,6 +138,25 @@ fn is_package(f: &str) -> bool {
     f.to_lowercase().ends_with(".package")
 }
 
+/// 스크립트 모드 설정 파일 (Resource.cfg 는 게임 설정이라 뺀다).
+fn is_mod_cfg(f: &str) -> bool {
+    let name = pyos::basename(f).to_lowercase();
+    name.ends_with(".cfg") && name != "resource.cfg"
+}
+
+/// 이름을 소문자 글자·숫자만 남긴 비교용 키 (확장자 제외).
+fn name_key(f: &str) -> String {
+    pyos::splitext(&pyos::basename(f)).0.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// 설정 파일이 이 스크립트들의 것인지: 설정 파일 이름이 스크립트 이름으로 시작한다.
+/// 예) `[AP]Simulation_Flow_Unleashed_v3.ts4script` ↔ `[AP]SimulationFlowUnleashed_v3.cfg`,
+///     `roBurky - MeaningfulStories.ts4script` ↔ `roBurky - MeaningfulStories-Settings.cfg`
+fn cfg_belongs_to(cfg: &str, scripts: &[&String]) -> bool {
+    let key = name_key(cfg);
+    scripts.iter().map(|s| name_key(s)).any(|k| k.chars().count() >= 4 && key.starts_with(&k))
+}
+
 fn script_groups(files: &[String]) -> (Vec<Vec<String>>, HashSet<String>) {
     let mut by_tok: IndexMap<String, Vec<String>> = IndexMap::new();
     for f in files {
@@ -141,6 +172,14 @@ fn script_groups(files: &[String]) -> (Vec<Vec<String>>, HashSet<String>) {
         members.extend(files.iter().filter(|f| !is_script(f) && token(&pyos::basename(f)) == tok).cloned());
         claimed.extend(members.iter().cloned());
         groups.push(members);
+    }
+    // 이름 첫 부분이 달라도 스크립트 이름으로 시작하는 설정 파일(.cfg)은 그 스크립트와 같이 다닌다.
+    let loose: Vec<&String> = files.iter().filter(|f| is_mod_cfg(f) && !claimed.contains(*f)).collect();
+    for f in loose {
+        if let Some(g) = groups.iter_mut().find(|g| cfg_belongs_to(f, &g.iter().filter(|m| is_script(m)).collect::<Vec<_>>())) {
+            g.push(f.clone());
+            claimed.insert(f.clone());
+        }
     }
     (groups, claimed)
 }
@@ -192,6 +231,8 @@ struct Backfill {
     pose: Option<Option<String>>,
     /// 중복 검사용 아이템 키를 새로 읽었으면 Some.
     keys: Option<Vec<(u32, u64)>>,
+    /// 특별 규칙(한글화·오버레이 이름)을 새로 판정했으면 Some (걸린 규칙).
+    rule: Option<Option<(&'static str, String, f64)>>,
 }
 
 struct Fresh {
@@ -300,6 +341,8 @@ impl Library {
             }
             let depth_of = |dp: &str| pyos::relpath(dp, &root).matches('\\').count() + 1;
             let mut root_files: Vec<String> = Vec::new();
+            let mut cfgs: Vec<String> = Vec::new();
+            let first_unit = units.len();
             let Ok(rd) = std::fs::read_dir(&root) else { continue };
             for entry in rd.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
@@ -311,6 +354,9 @@ impl Library {
                     for w in pyos::walk(&path) {
                         for n in &w.filenames {
                             files.push(pyos::join(&w.dirpath, n));
+                            if is_mod_cfg(n) {
+                                cfgs.push(rel(&pyos::join(&w.dirpath, n)));
+                            }
                             if is_script(n) {
                                 let depth = depth_of(&w.dirpath);
                                 script_depth = Some(script_depth.map_or(depth, |d| d.min(depth)));
@@ -357,6 +403,18 @@ impl Library {
             packages.extend(
                 root_files.iter().filter(|f| is_package(f) && !claimed.contains(*f)).map(|f| (rel(f), status)),
             );
+            cfgs.extend(root_files.iter().filter(|f| is_mod_cfg(f)).map(|f| rel(f)));
+            // 스크립트와 다른 폴더에 떨어진 설정 파일은 이름이 맞는 스크립트 단위에 붙여 둔다 (자동 정리가 옆으로 옮긴다).
+            // 폴더째 한 모드인 단위는 폴더 안 파일만 다루므로 붙이지 않는다.
+            let owned: HashSet<String> = units[first_unit..].iter().flat_map(|u| u.2.iter().cloned()).collect();
+            for c in cfgs.iter().filter(|c| !owned.contains(*c)) {
+                let unit = units[first_unit..].iter_mut().find(|u| {
+                    is_script(&u.0) && cfg_belongs_to(c, &u.2.iter().filter(|m| is_script(m)).collect::<Vec<_>>())
+                });
+                if let Some(u) = unit {
+                    u.2.push(c.clone());
+                }
+            }
         }
         (packages, units)
     }
@@ -389,7 +447,7 @@ impl Library {
         let parts: Vec<&str> = rel.split('/').collect();
         let inner = if parts.len() > 2 { parts[1..parts.len() - 1].join("/") } else { String::new() };
         let head = inner.split('/').next().unwrap_or("").to_lowercase();
-        if LEGACY_OVERRIDE_DIRS.contains(&head.as_str()) {
+        if is_override_dir_name(&head) {
             return Some("overrides");
         }
         cats::category_for_folder(&inner)
@@ -407,24 +465,29 @@ impl Library {
                 let has_tex = meta.contains_key("tex");
                 let need_pose = row.category == "animations" && !meta.contains_key("pose_icon");
                 let need_keys = !meta.contains_key("keys");
-                if has_tex && meta.get("ids").map_or(false, truthy) && !need_pose && !need_keys {
+                let need_rules = meta.get("rules").and_then(Value::as_i64) != Some(classify::RULES_VERSION);
+                if has_tex && meta.get("ids").map_or(false, truthy) && !need_pose && !need_keys && !need_rules {
                     return Work::Unchanged { backfill: None };
                 }
-                let (tex, ids, pose, keys) = match Package::open(&abs_p) {
+                let name = pyos::splitext(&pyos::basename(rel)).0;
+                let (tex, ids, pose, keys, rule) = match Package::open(&abs_p) {
                     Ok(mut pk) => {
                         let tex = if has_tex { None } else { Some(classify::texture_size_of(&mut pk)) };
                         let pose = if need_pose { Some(self.pose_thumb(&mut pk, &row.fingerprint)) } else { None };
                         let keys = need_keys.then(|| crate::duplicates::keys_of(&pk));
-                        (tex, classify::resource_ids_of(&pk), pose, keys)
+                        let rule = classify::special_rule(&name, &pk.entries);
+                        (tex, classify::resource_ids_of(&pk), pose, keys, rule)
                     }
                     Err(_) => (
                         if has_tex { None } else { Some(None) },
                         Vec::new(),
                         need_pose.then_some(None),
                         need_keys.then(Vec::new),
+                        None,
                     ),
                 };
-                return Work::Unchanged { backfill: Some(Backfill { tex, ids, pose, keys }) };
+                let rule = if need_rules { Some(rule) } else { None };
+                return Work::Unchanged { backfill: Some(Backfill { tex, ids, pose, keys, rule }) };
             }
         }
         // 지문 계산과 패키지 열기를 한 번에 해서 파일 읽기 횟수를 줄인다.
@@ -551,6 +614,17 @@ impl Library {
                             meta.insert("keys".into(), Value::Bool(true));
                         }
                         let mut fields = Fields::new();
+                        if let Some(rule) = b.rule {
+                            meta.insert("rules".into(), Value::from(classify::RULES_VERSION));
+                            // 직접 분류를 정한 CC는 건드리지 않는다.
+                            if let Some((cat, why, conf)) = rule.filter(|_| !row.user_set) {
+                                fields = fields
+                                    .set("category", cat.to_string())
+                                    .set("auto_category", cat.to_string())
+                                    .set("confidence", conf)
+                                    .set("reason", why);
+                            }
+                        }
                         if let Some(pose) = b.pose {
                             meta.insert("pose_icon".into(), Value::Bool(true));
                             if pose.is_some() {
@@ -608,6 +682,7 @@ impl Library {
                             "hq": classify::is_hq(tex),
                             "ids": true,
                             "keys": true,
+                            "rules": classify::RULES_VERSION,
                         });
                         self.db.upsert(
                             Fields::new()
@@ -734,7 +809,43 @@ impl Library {
         }
         self.db.rename_path(&item.rel_path, &new_rel, extra)?;
         item.rel_path = new_rel;
+        if item.kind == "script" {
+            item.members = members;
+        }
         Ok(())
+    }
+
+    /// 스크립트 파일 하나짜리 모드에서, 다른 폴더에 떨어진 설정 파일(.cfg)을 스크립트 옆으로 옮긴다.
+    fn gather_cfgs(&self, item: &mut Item, moves: &mut Vec<(String, String)>) -> Result<()> {
+        let script = self.abs(&item.rel_path);
+        if item.kind != "script" || pyos::isdir(&script) {
+            return Ok(());
+        }
+        let sims = self.sims_dir();
+        let dir = pyos::dirname(&script);
+        let mut changed = false;
+        let mut members = item.members.clone();
+        for m in members.iter_mut().filter(|m| is_mod_cfg(m)) {
+            let src = self.abs(m);
+            if pyos::exists(&src) && !Self::same_path(&pyos::dirname(&src), &dir) {
+                let dst = self.move_abs(&src, &pyos::join(&dir, &pyos::basename(&src)))?;
+                moves.push((src, dst.clone()));
+                *m = to_rel(&sims, &dst);
+                changed = true;
+            }
+        }
+        if changed {
+            self.db.update_item(item.id, Fields::new().list("members", &members))?;
+            item.members = members;
+        }
+        Ok(())
+    }
+
+    /// 다른 폴더에 떨어진 설정 파일이 있는지.
+    fn has_stray_cfg(&self, item: &Item) -> bool {
+        let dir = rsplit_slash(&item.rel_path).0.to_lowercase();
+        item.kind == "script"
+            && item.members.iter().any(|m| is_mod_cfg(m) && rsplit_slash(m).0.to_lowercase() != dir)
     }
 
     fn status_rel(&self, item: &Item, status: &str) -> Result<String> {
@@ -781,9 +892,24 @@ impl Library {
     fn plan_moves(&self, items: &[Item], skip_user_set: bool) -> Vec<MovePlan> {
         let mut plans = Vec::new();
         let config = self.config.read().clone();
+        let override_dirs = self.override_dirs();
+        let canon = format!("Mods/{}", self.folder_for("overrides"));
         for it in items {
             if it.status != "active" || config.organize_excluded(&it.rel_path) {
                 continue;
+            }
+            // 다른 오버레이 폴더(Overrides 등)의 CC는 하위 폴더 구조를 그대로 두고 정해진 오버레이 폴더로 모은다.
+            if it.kind == "package" {
+                let low = it.rel_path.to_lowercase();
+                let hit = override_dirs.iter().find(|d| low.starts_with(&format!("mods/{d}/")));
+                if let Some(rest) = hit.and_then(|d| it.rel_path.get(5 + d.len() + 1..)) {
+                    plans.push(MovePlan { item: it.clone(), target_rel: format!("{canon}/{rest}") });
+                    continue;
+                }
+                // 정해진 오버레이 폴더에 둔 CC는 분류와 상관없이 그대로 둔다.
+                if low.starts_with(&format!("{}/", canon.to_lowercase())) {
+                    continue;
+                }
             }
             // 사용자가 직접 분류를 정했거나 지금 위치가 맞다고 한 CC는 이미 분류된 것으로 본다 (자동 정리가 옮기지 않는다).
             // 자동 정리 화면에서 분류를 고친 줄은 그 화면이 이동 위치를 직접 넘기므로 그대로 옮겨진다.
@@ -800,9 +926,6 @@ impl Library {
             let (cur_dir, file) = rsplit_slash(&it.rel_path);
             let (cur, tgt) = (cur_dir.to_lowercase(), target_dir.to_lowercase());
             if cur == tgt || cur.starts_with(&format!("{tgt}/")) {
-                continue;
-            }
-            if it.category == "overrides" && self.folder_category(&it.rel_path) == Some("overrides") {
                 continue;
             }
             plans.push(MovePlan { item: it.clone(), target_rel: format!("{target_dir}/{file}") });
@@ -823,7 +946,14 @@ impl Library {
         };
         let (cur_dir, file) = rsplit_slash(&it.rel_path);
         if cur_dir.to_lowercase() == target_dir.to_lowercase() {
-            return None;
+            if !self.has_stray_cfg(it) {
+                return None;
+            }
+            // 스크립트는 그대로 두고 설정 파일만 옆으로 옮긴다.
+            let mut item = it.clone();
+            let stray: Vec<String> = it.members.iter().filter(|m| is_mod_cfg(m)).map(|m| pyos::basename(m)).collect();
+            item.reason = format!("설정 파일을 스크립트 옆으로: {}", stray.join(", "));
+            return Some(MovePlan { item, target_rel: it.rel_path.clone() });
         }
         Some(MovePlan { item: it.clone(), target_rel: format!("{target_dir}/{file}") })
     }
@@ -835,9 +965,19 @@ impl Library {
         for (i, p) in plans.iter_mut().enumerate() {
             report(&mut progress, i, n, &p.item.rel_path);
             let src = self.abs(&p.item.rel_path);
+            if p.item.kind == "script" && Self::same_path(&src, &self.abs(&p.target_rel)) {
+                // 스크립트는 제자리, 떨어진 설정 파일만 옆으로.
+                self.gather_cfgs(&mut p.item, &mut moves)?;
+                continue;
+            }
             if pyos::exists(&src) && !Self::same_path(&src, &self.abs(&p.target_rel)) {
                 let target = p.target_rel.clone();
                 self.move_item(&mut p.item, &target, &mut moves, None)?;
+                // 오버레이 폴더로 옮긴 패키지는 분류도 오버레이로 맞춘다 (라이브러리에서 오버레이로 보이게).
+                if p.item.kind == "package" && p.item.category != "overrides" && self.folder_category(&target) == Some("overrides") {
+                    self.db.update_item(p.item.id, Fields::new().set("category", "overrides".to_string()))?;
+                    p.item.category = "overrides".to_string();
+                }
             }
         }
         if !moves.is_empty() {
@@ -845,6 +985,43 @@ impl Library {
         }
         report(&mut progress, n, n, "");
         Ok(moves.len())
+    }
+
+    /// 정해진 오버레이 폴더 말고 오버레이로 쓰이는 폴더들 (Mods 기준, 소문자, '/' 구분).
+    /// - Resource.cfg 에서 Mods 전체 규칙보다 우선순위가 높은 폴더 (분류 폴더는 뺀다)
+    /// - Mods 바로 아래의 Overrides / Default Replacements / DR 같은 이름의 폴더
+    pub fn override_dirs(&self) -> Vec<String> {
+        let mods = self.config.read().mods_dir();
+        let canon = self.folder_for("overrides").replace('\\', "/").trim_matches('/').to_lowercase();
+        let mut out: Vec<String> = Vec::new();
+        if let Ok((cfg, text)) = crate::resourcecfg::load(&mods) {
+            let root = cfg.rules.iter().filter(|r| r.folder.trim().is_empty()).map(|r| r.priority).max();
+            if let (false, Some(root)) = (text.is_empty(), root) {
+                for r in cfg.rules.iter().filter(|r| r.priority > root) {
+                    let f = r.folder.replace('\\', "/").trim_matches('/').to_lowercase();
+                    // 분류 폴더(10_CAS, 10_CAS/Hair 등)와 그 위·아래 폴더는 오버레이로 보지 않는다.
+                    let is_cat_folder = cats::CATEGORIES.iter().filter(|c| c.key != "overrides").any(|c| {
+                        let cf = self.folder_for(c.key).replace('\\', "/").to_lowercase();
+                        cf == f || cf.starts_with(&format!("{f}/")) || f.starts_with(&format!("{cf}/"))
+                    });
+                    if !f.is_empty() && !is_cat_folder {
+                        out.push(f);
+                    }
+                }
+            }
+        }
+        if let Ok(rd) = std::fs::read_dir(&mods) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if e.file_type().map_or(false, |t| t.is_dir()) && is_override_dir_name(&name) {
+                    out.push(name.to_lowercase());
+                }
+            }
+        }
+        out.retain(|f| *f != canon && !canon.starts_with(&format!("{f}/")));
+        out.sort();
+        out.dedup();
+        out
     }
 
     pub fn set_category(&self, item: &mut Item, category: &str, move_file: bool) -> Result<()> {

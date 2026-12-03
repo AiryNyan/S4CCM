@@ -459,6 +459,18 @@ fn dispatch(method: &str, a: &Value, mut progress: Progress) -> Result<Value> {
         "lib.items" => items_json(&lib.items()?),
         "lib.abs" => json!(lib.abs(&s(a, "rel"))),
         "lib.folder_for" => json!(lib.folder_for(&s(a, "key"))),
+        // 자동 정리 뒤: Resource.cfg 가 정리한 폴더(특히 오버레이)를 읽지 못하면 프로그램 기본값으로 맞춘다.
+        "rc.needs_organize_change" => {
+            let mods = lib.config.read().mods_dir();
+            json!(rc::needs_organize_change(&mods, &lib.folder_for("overrides"))?)
+        }
+        "rc.ensure_for_organize" => {
+            let mods = lib.config.read().mods_dir();
+            match rc::ensure_for_organize(&mods, &lib.folder_for("overrides"))? {
+                None => json!({"changed": false}),
+                Some(backup) => json!({"changed": true, "backup": backup}),
+            }
+        }
         "lib.get" => lib.db.get(i(a, "id"))?.as_ref().map(item_json).unwrap_or(Value::Null),
         "lib.names" => {
             // 충돌 테스트 목록용: id → [이름, 분류] (없는 항목은 null)
